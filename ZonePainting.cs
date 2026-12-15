@@ -1,14 +1,25 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace StructureHandler;
 
 internal static class ZonePainting
 {
+    internal static void SetBrushZone(SupportingTerrain tile, string zone)
+    {
+        // Import restores native components first. A blank repaint has to
+        // explicitly clear any old MapZone name stored in that payload.
+        tile.mapZoneName = string.IsNullOrWhiteSpace(zone) ? "" : zone;
+        tile.hasMapZoneName = tile.mapZoneName.Length != 0 || tile.hasMapZoneName ||
+            tile.components?.Any(c => c != null && SavedComponentBinding.IsNative(c.type, "MapZone")) == true;
+    }
+
     // Entries come from the editor's cell index. Change metadata only: never
     // replace prefabs, decode/overwrite component state, or create empty tiles.
-    internal static int Apply(StructureFile file, IEnumerable<Tuple<bool, int>> entries, string zone)
+    internal static int Apply(StructureFile file, IEnumerable<Tuple<bool, int>> entries, string zone,
+        HashSet<object>? changes = null)
     {
         int changed = 0;
         foreach (var entry in entries)
@@ -19,6 +30,7 @@ internal static class ZonePainting
                 if (tile.hasMapZoneName && tile.mapZoneName == zone) continue;
                 tile.hasMapZoneName = true;
                 tile.mapZoneName = zone;
+                changes?.Add(tile);
             }
             else
             {
@@ -29,6 +41,7 @@ internal static class ZonePainting
                     (tile.hasMapZoneName && tile.mapZoneName == zone)) continue;
                 tile.hasMapZoneName = true;
                 tile.mapZoneName = zone;
+                changes?.Add(tile);
             }
             changed++;
         }

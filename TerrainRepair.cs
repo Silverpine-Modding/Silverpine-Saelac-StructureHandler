@@ -50,6 +50,18 @@ internal static class TerrainRepair
             !StructureSaveState.TryCurrentTile(out var tile) || !inspectedTiles.Add(tile)) return;
         try
         {
+            // All native grass carries MapZone. Only run the expensive full
+            // inspection when two live grass instances share the same XY.
+            // Manual repair always inspects even malformed and unregistered tiles.
+            var grass = new HashSet<(float, float)>();
+            bool possible = false;
+            foreach (var zone in UnityEngine.Object.FindObjectsOfType<MapZone>())
+            {
+                if (Plugin.PrefabNameOf(zone.gameObject) != TerrainRepairPolicy.Grass) continue;
+                var p = zone.transform.position;
+                if (!grass.Add((p.x, p.y))) { possible = true; break; }
+            }
+            if (!possible) return;
             var scan = Inspect();
             if (scan.Plan.Groups.Count == 0 && scan.Plan.Skipped.Count == 0) return;
             notified = true;
@@ -58,6 +70,7 @@ internal static class TerrainRepair
         }
         catch (Exception error)
         {
+            inspectedTiles.Remove(tile);
             Plugin.Log.LogWarning("Duplicate-terrain detection could not complete; no terrain changed: " + error.Message);
         }
     }
@@ -68,8 +81,24 @@ internal static class TerrainRepair
         // Include nonserializable supporting layers too, so water/dirt/floors
         // block ambiguous repairs. Assets, inactive pool entries and editor
         // templates are not live terrain. This scan runs on demand, not Update.
-        foreach (var transform in UnityEngine.Object.FindObjectsOfType<Transform>())
+        var transforms = UnityEngine.Object.FindObjectsOfType<Transform>();
+        var first = new HashSet<(float, float)>();
+        var repeated = new HashSet<(float, float)>();
+        foreach (var t in transforms)
         {
+            // Include malformed grass without a MapZone in a manual scan.
+            // Only the exact XY pairs with multiple grass roots can become
+            // repair groups; keep all layers at those coordinates below.
+            if (!t.name.StartsWith(TerrainRepairPolicy.Grass, StringComparison.Ordinal) ||
+                Plugin.PrefabNameOf(t.gameObject) != TerrainRepairPolicy.Grass) continue;
+            var position = t.position;
+            if (!first.Add((position.x, position.y))) repeated.Add((position.x, position.y));
+        }
+        if (repeated.Count == 0) return scan;
+        foreach (var transform in transforms)
+        {
+            Vector3 p = transform.position;
+            if (!repeated.Contains((p.x, p.y))) continue;
             GameObject item = transform.gameObject;
             if (!item.activeInHierarchy || !item.scene.IsValid() || !item.scene.isLoaded) continue;
             string prefab = Plugin.PrefabNameOf(item);
@@ -79,7 +108,6 @@ internal static class TerrainRepair
             // Native edging has a prefab_tile_ name, but it is not a ground
             // layer. Only exclude verified children tracked by OvergrowthTile.
             if (TerrainRepairDecorations.IsNativeOvergrowth(item)) continue;
-            Vector3 p = transform.position;
             var turf = Turfs.GetTurfGameObjects(transform.GetVector2IntPosition());
             int id = item.GetInstanceID();
             scan.Objects[id] = item;
@@ -197,7 +225,7 @@ internal static class TerrainRepair
             var removed = current.Plan.Groups.SelectMany(g => g.Remove)
                 .Select(i => current.Objects[i.Id]).ToArray();
             var snapshots = removed.Select(item =>
-                (Item: item, Record: StructureTransfer.CreateObjectRecords(new[] { item }).Single())).ToArray();
+                (Item: item, Record: StructureTransfer.CreateObjectRecord(item))).ToArray();
             StructureSaveState.Mutating = true;
             try
             {

@@ -12,12 +12,14 @@ internal sealed partial class StructureEditorUI
     private StructureFile? savedSnapshot;
     private float historyDeadline;
     private bool historyDirty;
+    private readonly HashSet<object> historyChanges = new();
+    private bool historyFullDiff;
     private bool brushStroke;
     private bool discardApproved;
     private Action? pendingDiscardAction;
     private (string Path, string Revision)? pendingOverwrite;
     private Vector2 detailsScroll;
-    internal int editRevision;
+    private int planningRevision;
     private bool geometryDirty = true;
     private Vector2 cachedTopLeft;
     private readonly Dictionary<StructureObject, HashSet<Vector2Int>> cachedCells = new();
@@ -45,6 +47,8 @@ internal sealed partial class StructureEditorUI
     }
     private void ResetDocumentTools()
     {
+        ClearEditorTextInput();
+        moveTarget.Reset();
         previewGesture.Reset();
         EndLeftPreviewStroke();
         deleteBrush = false;
@@ -65,6 +69,8 @@ internal sealed partial class StructureEditorUI
     }
     private void ResetHistory()
     {
+        historyChanges.Clear();
+        historyFullDiff = false;
         history.Reset(structure);
         savedSnapshot = dirty ? null : history.Current;
         historyDirty = false;
@@ -74,7 +80,9 @@ internal sealed partial class StructureEditorUI
     {
         if (!historyDirty || brushStroke || structure == null) return;
         if (!force && Time.realtimeSinceStartup < historyDeadline) return;
-        history.Record(structure);
+        history.Record(structure, historyFullDiff ? null : historyChanges);
+        historyChanges.Clear();
+        historyFullDiff = false;
         historyDirty = false;
     }
     private void Undo()
@@ -94,17 +102,19 @@ internal sealed partial class StructureEditorUI
     private void RestoreEditorSnapshot(StructureFile? snapshot)
     {
         if (snapshot == null) return;
+        ClearEditorTextInput();
+        coordinateDraftOwner = null;
+        coordinateDrafts.Clear();
         ClearItemEditor();
         structure = EditorDocumentCopy.Clone(snapshot);
         structure.planningTiles = PlanningTiles.Normalize(structure.planningTiles);
         lastPlanningCell = null;
         zoneStroke.End();
         selectedObject = selectedTerrain = -1;
-        movementReferenceSelection = int.MinValue;
+        moveTarget.Reset();
         dirty = !EditorDocumentCopy.Equal(snapshot, savedSnapshot);
+        if (!dirty) RetireCheckpoint();
         historyDirty = false;
-        editRevision++;
-        zoneRevision++;
         InvalidateRenderOrder();
     }
     private bool AllowDiscard(Action action)
@@ -241,7 +251,7 @@ internal sealed partial class StructureEditorUI
             planningIndex[key] = mark;
             if (ColorUtility.TryParseHtmlString(mark.color, out Color color)) planningColors[key] = color;
             // Annotations do not affect import occupancy or existing references.
-            // A planning-only document still needs a center and movement anchor.
+            // A planning-only document still shows its top-left preview marker.
             if (planningOnly) Point(mark.x, mark.y);
         }
     }

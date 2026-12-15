@@ -10,7 +10,18 @@ internal static class ItemCustomizationRules
 {
     internal const int DescriptionWords = 30;
     internal const int LetterWords = 150;
-    internal static int WordCount(string value) => Regex.Matches(value ?? "", @"\S+").Count;
+    internal static int WordCount(string value)
+    {
+        int words = 0;
+        bool inWord = false;
+        foreach (char ch in value ?? "")
+        {
+            bool next = !char.IsWhiteSpace(ch);
+            if (next && !inWord) words++;
+            inWord = next;
+        }
+        return words;
+    }
     internal static string? ValidateText(string name, string description, string originalName, string originalDescription)
     {
         if (name != originalName && (string.IsNullOrWhiteSpace(name) ||

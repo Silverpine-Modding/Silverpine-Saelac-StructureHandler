@@ -16,15 +16,28 @@ internal static class Program
     }
     private static readonly Type Codec = typeof(StructureItemQuality).Assembly.GetType("StructureHandler.StructureItemData", true);
     private static object Call(string name, params object[] args) => Codec.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, args);
-    private static void Main()
+    private static int Main()
     {
-        try { Run(); Console.WriteLine("PASS " + checks + " Unity-Mono item checks."); }
-        catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
+        try { Run(); Console.WriteLine("PASS " + checks + " Unity-Mono item checks."); return 0; }
+        catch (Exception error) { Console.Error.WriteLine(error); return 1; }
     }
     private static void Run()
     {
         MarketChecks.Run(Check);
         KitsunePatchChecks.Run(Check);
+        const string savePatchId = "structurehandler.tests.recovery";
+        var guardType = typeof(StructureItemQuality).Assembly.GetType("StructureHandler.StructureUnsafeSavePatch", true);
+        var guards = HarmonyLib.Harmony.CreateAndPatchAll(guardType, savePatchId);
+        try
+        {
+            foreach (string method in new[] { "Save", "DeleteSave", "Update", "TryAutosave", "StopLoadOnlyMode" })
+            {
+                var info = HarmonyLib.Harmony.GetPatchInfo(HarmonyLib.AccessTools.Method(typeof(SaveUI), method));
+                Check(info != null && info.Prefixes.Any(p => p.owner == savePatchId),
+                    "Incomplete rollback guard binds Silverpine SaveUI." + method);
+            }
+        }
+        finally { guards.UnpatchSelf(); }
         const string turfPatchId = "structurehandler.tests.turf-cleanup";
         var cleanup = typeof(StructureItemQuality).Assembly.GetType("StructureHandler.ReleasedTurfCleanupPatch", true);
         var harmony = HarmonyLib.Harmony.CreateAndPatchAll(cleanup, turfPatchId);
@@ -49,6 +62,22 @@ internal static class Program
         finally { harmony.UnpatchSelf(); }
         EditorPerformanceChecks.Run(Check);
         EditorPlacementChecks.Run(Check);
+        MidnightChecks.Run(Check);
+        var state = Codec.Assembly.GetType("StructureHandler.StructureSaveState", true);
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        var appearances = state.GetField("Appearances", hidden);
+        var working = (System.Collections.IDictionary)appearances.GetValue(null);
+        var appearance = Codec.Assembly.GetType("StructureHandler.StructureAppearance", true);
+        var saved = Activator.CreateInstance(appearance);
+        working["original"] = saved;
+        var rollback = (Action<IEnumerable<UnityEngine.GameObject>>)state.GetMethod("CaptureAppearanceRollback", hidden).Invoke(null, null);
+        working.Remove("original");
+        working["partial"] = Activator.CreateInstance(appearance);
+        rollback(Array.Empty<UnityEngine.GameObject>());
+        var after = (System.Collections.IDictionary)appearances.GetValue(null);
+        Check(ReferenceEquals(after["ORIGINAL"], saved) && !after.Contains("partial"),
+            "Supplemental restore rollback reinstates original appearance ownership and discards partial overrides.");
+        after.Remove("original");
         typeof(StructureItemQuality).GetMethod("InstallTypeResolver", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
         foreach (Quality quality in Enum.GetValues(typeof(Quality)))
         {

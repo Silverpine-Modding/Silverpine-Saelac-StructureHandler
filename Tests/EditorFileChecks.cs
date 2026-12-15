@@ -20,6 +20,19 @@ internal static class EditorFileChecks
 
     internal static void Run(Action<string, Action> test, Action<bool> check)
     {
+        test("Export confirmation rejects edits, removal and late creation during a pending overwrite", () => InTempFolder(path =>
+        {
+            string absent = StructureJsonFile.Revision(path);
+            check(absent == StructureJsonFile.Missing);
+            File.WriteAllText(path, "one", Encoding.Unicode);
+            string first = StructureJsonFile.Revision(path);
+            check(Refused(path, absent) == first);
+            File.WriteAllText(path, "two", Encoding.Unicode);
+            string second = StructureJsonFile.Revision(path);
+            check(Refused(path, first) == second && File.ReadAllText(path) == "two");
+            File.Delete(path);
+            check(Refused(path, second) == absent && !File.Exists(path));
+        }));
         test("Editor compares file contents even when the timestamp and length did not change", () => InTempFolder(path =>
         {
             var original = StructureJsonFile.Write(path, "AAA", expectedRevision: StructureJsonFile.Missing);

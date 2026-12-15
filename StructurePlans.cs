@@ -67,6 +67,29 @@ internal static class StructurePlans
         return parts;
     }
 
+    // A blocked or deferred queue head can still exist on the loaded tile.
+    // Do not let it replay over a newer manual import. Unrelated cells remain editable.
+    internal static void RequireQueueOrder(IEnumerable<Dictionary<(int X, int Y), StructureFile>> plans,
+        IEnumerable<PendingTileImport> pending, (int X, int Y) current)
+    {
+        HashSet<(int X, int Y)>? incoming = null;
+        foreach (var entry in pending)
+        {
+            if ((entry.x, entry.y) != current) continue;
+            incoming ??= plans.Where(p => p.ContainsKey(current))
+                .SelectMany(p => StructurePlacementPolicy.DocumentCells(p[current])).ToHashSet();
+            if (incoming.Count == 0) return;
+            foreach (var part in new[] { entry.structure }.Concat(entry.boundaryTail ?? Enumerable.Empty<StructureFile>()))
+            {
+                RequireSectionOwner(part, current.X, current.Y);
+                StructurePlacementPolicy.ValidateDocumentGeometry(part);
+                foreach (var cell in StructurePlacementPolicy.DocumentCells(part))
+                    if (incoming.Contains(cell))
+                        throw new InvalidDataException($"An older queued import '{part.name}' still covers {cell}. Resolve it before importing over those cells. No files from this selection were applied.");
+            }
+        }
+    }
+
     // Correct pending sections from older saves without moving a single live
     // object. Preserve queue order, even when one old entry spans two owners.
     internal static List<PendingTileImport> RehomePending(IEnumerable<PendingTileImport> entries)

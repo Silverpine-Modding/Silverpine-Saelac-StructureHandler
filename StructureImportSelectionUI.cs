@@ -81,7 +81,7 @@ internal sealed partial class StructureControlsUI
         {
             string[] chosenPaths = importSelection.Snapshot();
             if (chosenPaths.Length == 0) return;
-            CloseAndRun(() => StructureTransfer.ImportSelected(chosenPaths));
+            StartCoroutine(ReviewFiles(inventory, chosenPaths));
         }, 52);
         importButtonLabel = importSelectedButton.GetComponentInChildren<TextMeshProUGUI>(true);
         UpdateImportChecks();
@@ -263,7 +263,7 @@ internal sealed partial class StructureControlsUI
         if (importSummary != null)
             importSummary.text = $"custom structures: {count} of {importSelection.Paths.Count} selected";
         if (importSelectedButton != null) importSelectedButton.interactable = count > 0;
-        if (importButtonLabel != null) importButtonLabel.text = $"Import Selected ({count})";
+        if (importButtonLabel != null) importButtonLabel.text = $"Review Selected ({count})";
     }
 
     private static void StretchImportRect(RectTransform rect)

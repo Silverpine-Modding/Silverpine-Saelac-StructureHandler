@@ -79,6 +79,9 @@ internal sealed partial class StructureEditorUI
 
     private void RebuildPreviewIndex()
     {
+        drawIndex.Order = null;
+        recordIds.Clear();
+        commandIds.Clear();
         drawIndex.Clear(); markerIndex.Clear(); visiblePreviewValid = false;
         missingPreviewMarkers.Clear(); missingPreviewIndex.Clear();
         ClearPreviewSelection();
@@ -97,6 +100,9 @@ internal sealed partial class StructureEditorUI
             previewDrawCommands[validCount] = command;
             var visual = command.visual;
             var bounds = visual.selection.At(command.x, command.y);
+            int record = command.objectIndex >= 0 ? command.objectIndex : ~command.terrainIndex;
+            if (!commandIds.TryGetValue(record, out var ids)) commandIds[record] = ids = new();
+            ids.Add(validCount);
             drawIndex.Add(validCount++, bounds);
             if (command.objectIndex >= 0)
                 objectSelectionBounds[command.objectIndex] = objectSelectionBounds.TryGetValue(command.objectIndex, out var previous)
@@ -108,20 +114,27 @@ internal sealed partial class StructureEditorUI
         for (int i = 0; i < structure!.supportingTerrain.Count; i++)
         {
             var terrain = structure.supportingTerrain[i];
+            recordIds[terrain] = ~i;
             if (!terrainWithVisuals.Contains(i)) AddMissingPreviewMarker(terrain.x, terrain.y);
         }
         for (int i = 0; i < structure!.objects.Count; i++)
         {
             var item = structure.objects[i];
-            var bounds = objectSelectionBounds.TryGetValue(i, out var visualBounds)
-                ? visualBounds : new PreviewBounds(item.x - .5f, item.y - .5f, item.x + .5f, item.y + .5f);
-            foreach (var cell in CachedCells(item))
-                bounds = PreviewSelectionShape.Union(bounds, new PreviewBounds(cell.x - .5f, cell.y - .5f, cell.x + .5f, cell.y + .5f));
-            markerIndex.Add(i, bounds);
+            recordIds[item] = i;
+            IndexObjectMarker(item, i);
             if (!objectSelectionBounds.ContainsKey(i) && previewProblems.ContainsKey(item.prefabName))
                 AddMissingPreviewMarker(item.x, item.y);
         }
         PruneItemPreviews();
+    }
+
+    private void IndexObjectMarker(StructureObject item, int i)
+    {
+        var bounds = objectSelectionBounds.TryGetValue(i, out var visualBounds)
+            ? visualBounds : new PreviewBounds(item.x - .5f, item.y - .5f, item.x + .5f, item.y + .5f);
+        foreach (var cell in CachedCells(item))
+            bounds = PreviewSelectionShape.Union(bounds, new PreviewBounds(cell.x - .5f, cell.y - .5f, cell.x + .5f, cell.y + .5f));
+        markerIndex.Add(i, bounds);
     }
 
     private void EnsureVisiblePreview(Rect preview, Vector2 center)

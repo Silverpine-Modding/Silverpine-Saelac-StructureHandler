@@ -140,6 +140,7 @@ internal sealed partial class StructureEditorUI
             ? item.turnableIndex : GetDefaultTurnableIndex(resolved);
         if (!TryEditorFootprint(resolved, draft.turnableIndex, out draft.occupiedOffsets)) return;
         if (!CheckPlacement(draft, false, item)) return;
+        if (previewProblems.ContainsKey(item.prefabName)) InvalidateVisuals();
         item.prefabName = resolved; item.turnableIndex = draft.turnableIndex;
         item.occupiedOffsets = draft.occupiedOffsets;
         MarkStructureDirty(changedRecord: item);
@@ -214,18 +215,18 @@ internal sealed partial class StructureEditorUI
         return false;
     }
 
-    private int RemoveSlotOccupants(string name, HashSet<Vector2Int> cells, object? keep = null)
+    private HashSet<object> SlotOccupants(string name, HashSet<Vector2Int> cells, object? keep = null)
     {
         var slot = GetPlacementSlot(name);
-        if (slot == PlacementSlot.None) return 0;
-        CollectPlacementCandidates(cells);
         var targets = new HashSet<object>();
+        if (slot == PlacementSlot.None) return targets;
+        CollectPlacementCandidates(cells);
         foreach (var record in placementCandidates)
         {
             string existing = record is SupportingTerrain tile ? tile.prefabName : ((StructureObject)record).prefabName;
             if (!ReferenceEquals(record, keep) && GetPlacementSlot(existing) == slot && RecordOccupies(record, cells)) targets.Add(record);
         }
-        return RemoveIndexedRecords(targets);
+        return targets;
     }
 
     private void SnapEditorPosition(StructureObject item)
@@ -241,7 +242,7 @@ internal sealed partial class StructureEditorUI
     {
         SnapEditorPosition(item);
         if (!CheckPlacement(item, replaceSlot)) return false;
-        int removed = replaceSlot ? RemoveSlotOccupants(item.prefabName, GetObjectCells(item)) : 0;
+        int removed = replaceSlot ? RemoveIndexedRecords(SlotOccupants(item.prefabName, GetObjectCells(item))) : 0;
         structure!.objects.Add(item);
         selectedObject = structure.objects.Count - 1;
         selectedTerrain = -1;
@@ -281,7 +282,29 @@ internal sealed partial class StructureEditorUI
     {
         var candidate = new StructureObject { prefabName = draft.prefabName, x = draft.x, y = draft.y, z = draft.z };
         if (!CheckPlacement(candidate, replaceSlot, existing)) return false;
-        int removed = replaceSlot ? RemoveSlotOccupants(draft.prefabName, GetObjectCells(candidate), existing) : 0;
+        int removed = 0;
+        bool sameCell = existing != null && existing.x == draft.x && existing.y == draft.y;
+        if (replaceSlot)
+        {
+            var targets = SlotOccupants(draft.prefabName, GetObjectCells(candidate), existing);
+            if (existing == null && targets.Count == 1 && targets.First() is SupportingTerrain old &&
+                old.x == draft.x && old.y == draft.y && !previewProblems.ContainsKey(old.prefabName) &&
+                recordIds.TryGetValue(old, out int id) && id < 0 && ReferenceEquals(structure!.supportingTerrain[~id], old))
+            {
+                // Keep cell and draw IDs stable but replace the entire DTO. A
+                // different prefab must not inherit old components/variants.
+                placementIndex.Remove(old);
+                recordIds.Remove(old);
+                recordIds[draft] = id;
+                selectedTerrain = ~id;
+                selectedObject = -1;
+                structure.supportingTerrain[selectedTerrain] = draft;
+                MarkStructureDirty(changedRecord: draft, sameTerrainCell: true);
+                status = $"Replaced terrain at {draft.x}, {draft.y}. Undo restores it.";
+                return true;
+            }
+            removed = RemoveIndexedRecords(targets);
+        }
         var item = existing ?? draft;
         bool changed = existing == null || removed != 0 || item.prefabName != draft.prefabName ||
             item.x != draft.x || item.y != draft.y || item.z != draft.z ||
@@ -289,13 +312,15 @@ internal sealed partial class StructureEditorUI
         if (existing == null) structure!.supportingTerrain.Add(item);
         else if (changed)
         {
+            if (previewProblems.ContainsKey(item.prefabName)) InvalidateVisuals();
             item.prefabName = draft.prefabName;
             item.x = draft.x; item.y = draft.y; item.z = draft.z;
             item.hasMapZoneName = draft.hasMapZoneName; item.mapZoneName = draft.mapZoneName;
         }
-        selectedTerrain = existing == null ? structure!.supportingTerrain.Count - 1 : structure!.supportingTerrain.IndexOf(item);
+        selectedTerrain = existing == null ? structure!.supportingTerrain.Count - 1 :
+            recordIds.TryGetValue(item, out int key) ? ~key : structure!.supportingTerrain.IndexOf(item);
         selectedObject = -1;
-        if (changed) MarkStructureDirty(changedRecord: item);
+        if (changed) MarkStructureDirty(changedRecord: item, sameTerrainCell: sameCell);
         status = $"Placed {CatalogDisplayName(item.prefabName)} at {item.x}, {item.y}." +
             (removed > 0 ? $" Replaced {removed} record(s) in that slot; Undo restores them." : "");
         return true;

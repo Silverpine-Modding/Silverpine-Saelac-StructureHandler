@@ -3,7 +3,28 @@
 Adds Structure Handler controls to Silverpine's shared in-game **Mods** menu
 and a structure editor to the main-menu mod tools.
 
-Version **1.2.40** requires **ModdingTools 1.12.0 or newer**.
+Version **1.2.45** requires **ModdingTools 1.12.0 or newer**.
+
+Select **Structures Import → Review Selected** to see counts, destination
+coordinates, overlaps and missing prefabs before confirming. **Queue** lists
+pending sections in order. Retry starts at the current tile's first section.
+Cancelling removes only that section (including any grouped legacy fragments),
+not placed objects, source files or tile protection. Save normally to keep it.
+
+If rollback fails, reload a known good save. Structure Handler disables saves,
+overwrites and deletion for that session while keeping Load available.
+If the framework rejects Structure Handler's data, restore the matching
+companion before making further structure changes.
+
+In the editor, drag Quick Place or Quick Delete to cover consecutive cells.
+Choose a delete layer to keep other layers, such as a floor below bath water.
+If a modded item preview fails to load, use Retry on that item or Refresh
+Previews to reread its data. This does not rewrite the structure.
+Completed edits are periodically checkpointed under
+`custom structures/.editor-recovery/`, separately from importable JSONs.
+After an interruption, choose **Recover unsaved copy**, then **Save As**.
+The latest stroke may not have been checkpointed. Saving or intentionally
+discarding a document retires its recovery copy.
 
 Select a door under **Objects → Door: public approach side** to choose where
 the character stands: north/up (+Y), south/down (−Y), west/left (−X), or
@@ -551,8 +572,9 @@ the update.
   cell, including empty cells. Choose a palette color or `#RRGGBB`, then
   left-click/drag; right-click cancels and middle-drag pans. An eraser, visibility
   toggle, clear-all button, and Undo/Redo are provided. Planning colors save as
-  readable `planningTiles` entries with `x`, `y`, and `color`. They move with the
-  whole structure and combine across JSONs (last alphabetically named file wins
+  readable `planningTiles` entries with `x`, `y`, and `color`. **Move entire
+  structure** leaves these marks at their original world coordinates. They
+  combine across JSONs (last alphabetically named file wins
   for conflicting annotation colors). They never become import objects, terrain,
   occupied cells, or regeneration markers. Blue transition outlines remain on top.
 
@@ -577,8 +599,10 @@ the update.
 - Sections belonging to unloaded world tiles are queued, not spawned into the
   current scene. They apply after entering the destination tile. Save the game
   to retain pending imports; this prevents off-tile stacking and save loss.
+  If a queued import is still waiting on the current tile, resolve it before
+  importing over the same cells. The check runs before any selected file is applied.
 - Overlapping JSON files are handled as pairwise conflict cases. Each prompt
-  names exactly two structures, reports their shared position count, and offers
+  names exactly two JSON files, reports their shared position count, and offers
   exactly two winner choices before proceeding to the next case.
   Contradictory three-way choices are rejected instead of silently ignoring an
   earlier winner. Cancel and restart to revise earlier choices.
@@ -587,7 +611,9 @@ the update.
   with both selected, only objects inside the inclusive rectangle are exported.
   Each bound button offers **Use Player Position**, **Click World Tile**,
   **Type Coordinates**, and **Clear** when set. Typed coordinates accept
-  `x, y` or `x y`; Escape cancels world-click selection.
+  `x, y` or `x y`; Escape cancels world-click selection. Loading a save clears
+  both bounds. If a JSON changes while the export overwrite prompt is open,
+  the export stops and leaves the changed file intact.
 - A complete custom rectangle replaces the normal player-owned-plot restriction,
   allowing bounded exports of player construction in locations such as the
   bathhouse area.

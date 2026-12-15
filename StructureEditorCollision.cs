@@ -38,7 +38,7 @@ internal sealed partial class StructureEditorUI
             "Other objects or terrain at the same cell may still block movement."));
         if (next == enabled) return;
         FurnitureCollision.SetEnabled(item, next);
-        MarkStructureDirty(geometryChanged: false, zonesChanged: false);
+        MarkStructureDirty(geometryChanged: false, zonesChanged: false, changedRecord: item);
         status = "Furniture turf collision " + (next ? "enabled" : "disabled") +
                  ". Save the JSON and import it to apply this change in-game.";
     }

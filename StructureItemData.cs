@@ -24,9 +24,10 @@ internal static class StructureItemData
         writer.Flush();
         return stream.ToArray();
     }
-    internal static VersionSafeStorage Storage(string base64)
+    internal static VersionSafeStorage Storage(string base64) => StorageBytes(Convert.FromBase64String(base64));
+    private static VersionSafeStorage StorageBytes(byte[] bytes)
     {
-        using var stream = new MemoryStream(Convert.FromBase64String(base64));
+        using var stream = new MemoryStream(bytes, writable: false);
         using var reader = new BinaryReader(stream);
         var storage = ReadStorage(reader);
         if (stream.Position != stream.Length) throw new InvalidDataException("Unrecognized trailing item data.");
@@ -122,7 +123,7 @@ internal static class StructureItemData
         var storage = Storage(inventories[0].dataBase64);
         if (!Fields(storage).TryGetValue("inventory", out object? blob) || blob is not byte[] bytes)
             throw new InvalidDataException("Missing native item inventory data.");
-        var inventory = Storage(Convert.ToBase64String(bytes));
+        var inventory = StorageBytes(bytes);
         using var reader = new BinaryReader(new MemoryStream((byte[])Fields(inventory)["items"]));
         if (reader.ReadInt32() != 1 || reader.ReadString() != typeof(Item).FullName)
             throw new InvalidDataException("Expected exactly one native item; the record was not changed.");
@@ -157,8 +158,8 @@ internal static class StructureItemData
         {
             if (fields.TryGetValue("inventory", out var original) && original is byte[] previous)
             {
-                var existing = Storage(Convert.ToBase64String(previous));
-                var replacement = Storage(Convert.ToBase64String(inventoryBytes));
+                var existing = StorageBytes(previous);
+                var replacement = StorageBytes(inventoryBytes);
                 Fields(existing)["items"] = Fields(replacement)["items"];
                 fields["inventory"] = Bytes(existing);
             }

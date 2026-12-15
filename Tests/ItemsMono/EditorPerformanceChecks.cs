@@ -11,6 +11,21 @@ internal static class EditorPerformanceChecks
         var assembly = typeof(StructureItemQuality).Assembly;
         var uiType = assembly.GetType("StructureHandler.StructureEditorUI", true);
         const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+        var draftType = assembly.GetType("StructureHandler.EditorRecovery", true);
+        var draftPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".draft");
+        const BindingFlags local = BindingFlags.Instance | BindingFlags.NonPublic;
+        var recovery = Activator.CreateInstance(draftType, local, null, new object[] { draftPath }, null);
+        try
+        {
+            var doc = Activator.CreateInstance(assembly.GetType("StructureHandler.StructureFile", true));
+            var title = doc.GetType().GetField("name");
+            title.SetValue(doc, "Garden ☀");
+            var task = (System.Threading.Tasks.Task)draftType.GetMethod("WriteAsync", local).Invoke(recovery, new[] { doc });
+            task.GetAwaiter().GetResult();
+            var readBack = draftType.GetMethod("Read", privateStatic).Invoke(null, new object[] { draftPath });
+            check((string)title.GetValue(readBack) == "Garden ☀", "Editor recovery works in Silverpine's bundled Mono runtime.");
+        }
+        finally { draftType.GetMethod("Retire", local).Invoke(recovery, null); }
         check(uiType.GetMethod("ResolveNativeTextField", privateStatic).Invoke(null, null) != null,
             "The real Unity IMGUI text-field implementation accepts a namespaced control-ID delegate under Mono.");
         var fieldAction = uiType.GetMethod("TextFieldAction", privateStatic);
@@ -72,7 +87,7 @@ internal static class EditorPerformanceChecks
         var history = Activator.CreateInstance(historyType, true);
         const BindingFlags member = BindingFlags.NonPublic | BindingFlags.Instance;
         historyType.GetMethod("Reset", member).Invoke(history, new[] { original });
-        historyType.GetMethod("Record", member).Invoke(history, new[] { copy });
+        historyType.GetMethod("Record", member).Invoke(history, new[] { copy, null });
         var restored = historyType.GetMethod("Undo", member).Invoke(history, null);
         check((bool)copier.GetMethod("Equal", flags).Invoke(null, new[] { original, restored }),
             "Mono undo restores the original document after an edit.");
@@ -87,10 +102,11 @@ internal static class EditorPerformanceChecks
             historyType.GetMethod("Reset", member).Invoke(history, new[] { doc });
             var later = copier.GetMethod("Clone", flags).Invoke(null, new[] { doc });
             type.GetField("exportedUtc").SetValue(later, "later edit");
-            historyType.GetMethod("Record", member).Invoke(history, new[] { later });
+            historyType.GetMethod("Record", member).Invoke(history, new[] { later, null });
             historyType.GetMethod("Undo", member).Invoke(history, null);
             uiType.GetField("structure", member).SetValue(ui, doc);
             uiType.GetField("history", member).SetValue(ui, history);
+            uiType.GetField("historyChanges", member).SetValue(ui, new System.Collections.Generic.HashSet<object>());
             bool Save(string confirmed = null) => (bool)uiType.GetMethod("Save", member).Invoke(ui, new object[] { path, confirmed });
             check(Save() && (bool)historyType.GetProperty("CanRedo", member).GetValue(history) &&
                 !(bool)historyType.GetProperty("CanUndo", member).GetValue(history),

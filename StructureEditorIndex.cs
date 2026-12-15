@@ -38,7 +38,7 @@ internal sealed partial class StructureEditorUI
         {
             name = item.prefabName;
             origin = new Vector2(item.x, item.y);
-            foreach (var cell in GetObjectCells(item)) cells.Add((cell.x, cell.y));
+            cells.UnionWith(StructurePlacementPolicy.Cells(item));
         }
         else
         {
@@ -57,7 +57,7 @@ internal sealed partial class StructureEditorUI
         }
         foreach (var collider in profile.Colliders) Add(collider.Offset);
         foreach (var offset in profile.WaterOffsets) Add(offset);
-        placementIndex.Set(record, cells);
+        placementIndex.SetOwned(record, cells);
     }
 
     private void CollectPlacementCandidates(IEnumerable<Vector2Int> cells)
@@ -68,13 +68,15 @@ internal sealed partial class StructureEditorUI
 
     private bool RecordOccupies(object record, HashSet<Vector2Int> cells) => record is SupportingTerrain tile
         ? cells.Contains(new Vector2Int(tile.x, tile.y))
-        : GetObjectCells((StructureObject)record).Overlaps(cells);
+        : CachedCells((StructureObject)record).Overlaps(cells);
 
     private int RemoveIndexedRecords(HashSet<object> targets)
     {
+        if (targets.Count == 0) return 0;
         int count = structure!.objects.RemoveAll(item => targets.Contains(item)) +
             structure.supportingTerrain.RemoveAll(item => targets.Contains(item));
         foreach (var record in targets) placementIndex.Remove(record);
+        if (count > 0) { geometryDirty = true; InvalidateVisuals(); }
         return count;
     }
 }

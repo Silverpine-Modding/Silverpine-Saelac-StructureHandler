@@ -20,6 +20,7 @@ SaveRecoveryChecks.Run(Test, Check);
 PrefabIdentityChecks.Run(Test, Check);
 WorldPrefabChecks.Run(Test, Check);
 EditorFileChecks.Run(Test, Check);
+StructureWorkflowChecks.Run(Test, Check);
 Test("Projected world-tile ownership inspects the full footprint without moving its record", () =>
 {
     var item = new StructureObject { x = 7.1f, y = 2.5f, occupiedOffsets = new() { new(), new() { x = 1 } } };
@@ -664,6 +665,100 @@ Test("Planning outside a real structure never expands its import footprint", () 
     var parts = StructurePlans.Partition(file);
     Check(parts.Count == 1 && parts[(0, 0)].objects.Count == 1);
     Check(parts[(0, 0)].planningTiles.Count == 0);
+});
+Test("Whole-structure move translates objects and supporting terrain, leaving plan coordinates and colors fixed", () =>
+{
+    var file = new StructureFile {
+        objects = new() { new() { prefabName = "prefab_wall_rock", x = 4, y = -6 }, new() { prefabName = "chair", x = 5.5f, y = -6 } },
+        supportingTerrain = new() { new() { prefabName = "prefab_tile_rock", x = 4, y = -6 } },
+        planningTiles = new() { new() { x = 4, y = -6, color = "#AA3344" }, new() { x = 10000000, y = -9, color = "#3366CC" } }
+    };
+    // A distant mark at the map limit must not reject an otherwise legal move.
+    Check(EditorStructureMove.MoveTo(file, 4, -6, 14, 2, StructurePlacementPolicy.Slot) == null);
+    Check((file.objects[0].x,file.objects[0].y) == (14,2) && (file.objects[1].x,file.objects[1].y) == (15.5f,2));
+    Check((file.supportingTerrain[0].x,file.supportingTerrain[0].y) == (14,2));
+    Check(file.planningTiles.Select(p => (p.x,p.y,p.color)).SequenceEqual(new[] { (4,-6,"#AA3344"),(10000000,-9,"#3366CC") }));
+    var after = EditorDocumentCopy.Clone(file);
+    Check(EditorStructureMove.MoveTo(file, 14, 2, 14.5f, 2, StructurePlacementPolicy.Slot) != null);
+    Check(EditorDocumentCopy.Equal(file, after)); // real terrain still enforces grid alignment, without partial moves
+});
+Test("Previous and Next start at opposite ends from a default sprite and wrap across variants", () =>
+{
+    Check(StructureAlgorithms.StepChoice(-1, 3, false) == 2 && StructureAlgorithms.StepChoice(-1, 3, true) == 0);
+    Check(StructureAlgorithms.StepChoice(0, 3, false) == 2 && StructureAlgorithms.StepChoice(2, 3, true) == 0);
+    Check(StructureAlgorithms.StepChoice(int.MaxValue, 3, false) == 0 && StructureAlgorithms.StepChoice(int.MaxValue, 3, true) == 2);
+});
+Test("Move target keeps typed input on repaint but refreshes after a nudge or anchor replacement", () =>
+{
+    var draft = new EditorMoveTarget();
+    var anchor = new StructureObject { x = 2, y = 5 / 32f };
+    draft.Observe(anchor, anchor.x, anchor.y);
+    Check(draft.Y == "0.15625");
+    draft.X = "10";
+    draft.Observe(anchor, anchor.x, anchor.y);
+    Check(draft.X == "10");
+    var file = new StructureFile { objects = new() { anchor }, supportingTerrain = new() { new() { x = 2 } } };
+    Check(EditorStructureMove.MoveTo(file, anchor.x, anchor.y, 10, float.Parse(draft.Y, System.Globalization.CultureInfo.InvariantCulture),
+        StructurePlacementPolicy.Slot) == null && anchor.y == 5 / 32f && file.supportingTerrain[0].x == 10);
+    anchor.y += .25f;
+    draft.Observe(anchor, anchor.x, anchor.y);
+    Check(draft.Y == "0.40625");
+    draft.X = "11";
+    draft.Observe(new object(), anchor.x, anchor.y);
+    Check(draft.X == "10");
+});
+Test("Grid moves use one exact delta for terrain and fractional furniture even at opposite map limits", () =>
+{
+    var chair = new StructureObject { prefabName = "chair", x = .5f };
+    var tile = new SupportingTerrain { prefabName = "prefab_tile_rock" };
+    var file = new StructureFile { objects = new() { chair }, supportingTerrain = new() { tile } };
+    Check(EditorStructureMove.MoveTo(file, 0, 0, 2.00005f, 0, StructurePlacementPolicy.Slot) == null);
+    Check(chair.x == 2.5f && tile.x == 2 && StructurePlacementPolicy.Cells(chair).Single().X == 2);
+    chair.x = tile.x = 9999999;
+    Check(EditorStructureMove.MoveTo(file, 9999999, 0, -10000000, 0, StructurePlacementPolicy.Slot) == null);
+    Check(chair.x == -10000000 && tile.x == -10000000);
+    Check(EditorStructureMove.MoveTo(file, chair.x, 0, chair.x, 0, StructurePlacementPolicy.Slot) != null);
+});
+Test("Blank terrain brush explicitly clears an inherited zone without changing native component data", () =>
+{
+    var tile = new SupportingTerrain { hasMapZoneName = true, mapZoneName = "Shop" };
+    ZonePainting.SetBrushZone(tile, "");
+    Check(tile.hasMapZoneName && tile.mapZoneName == "");
+    tile = new SupportingTerrain { components = new() { new() { type = "MapZone", dataBase64 = "old" } } };
+    ZonePainting.SetBrushZone(tile, "  ");
+    Check(tile.hasMapZoneName && tile.mapZoneName == "" && tile.components.Single().dataBase64 == "old");
+    var fresh = new SupportingTerrain();
+    ZonePainting.SetBrushZone(fresh, "");
+    Check(!fresh.hasMapZoneName);
+    ZonePainting.SetBrushZone(fresh, "Library");
+    Check(fresh.hasMapZoneName && fresh.mapZoneName == "Library");
+});
+Test("Editor normalizes absent component lists but rejects broken records before preview or duplication", () =>
+{
+    var file = new StructureFile {
+        objects = new() { new() { prefabName = "chair", components = null! } },
+        supportingTerrain = new() { new() { prefabName = "prefab_tile_rock", components = null! } }
+    };
+    StructurePlacementPolicy.ValidateDocumentGeometry(file);
+    Check(file.objects[0].components == null && file.supportingTerrain[0].components == null);
+    Check(StructurePlacementPolicy.ValidateDocumentGeometry(file, true) == 2);
+    foreach (var records in new[] { file.objects[0].components, file.supportingTerrain[0].components })
+    {
+        Check(records.Count == 0);
+        records.Add(null!);
+        try { StructurePlacementPolicy.ValidateDocumentGeometry(file, true); throw new Exception("Invalid component accepted"); }
+        catch (InvalidDataException) { }
+        records.Clear();
+    }
+});
+Test("Plans do not snap furniture-only moves and a plan by itself cannot be moved", () =>
+{
+    var file = new StructureFile { planningTiles = new() { new() { x = 9, y = 12, color = "#FFFFFF" } } };
+    Check(!EditorStructureMove.HasContent(file) && EditorStructureMove.MoveTo(file,9,12,30,30,StructurePlacementPolicy.Slot) != null);
+    file.objects.Add(new() { prefabName = "chair", x = 9.5f, y = 12 });
+    Check(EditorStructureMove.MoveTo(file,9.5f,12,8.25f,13.5f,StructurePlacementPolicy.Slot) == null);
+    Check((file.objects[0].x,file.objects[0].y) == (8.25f,13.5f));
+    Check((file.planningTiles.Single().x,file.planningTiles[0].y,file.planningTiles[0].color) == (9,12,"#FFFFFF"));
 });
 Test("Only objects not covered by native saving get supplemental records", () =>
 {

@@ -47,12 +47,13 @@ internal sealed partial class StructureEditorUI :
     private string addX = "0";
     private string addY = "0";
     private string addZ = "0";
-    private string offsetX = "0";
-    private string offsetY = "0";
+    private readonly EditorMoveTarget moveTarget = new();
     private string nudgeStep = "0.25";
     private string terrainBrushZone = "";
     private bool addNpcInteractionRangeExtender;
     private bool deleteBrush;
+    private int deleteLayer;
+    private static readonly string[] DeleteLayers = { "Everything", "Furniture", "Walls / doors", "Ground", "Water overlay", "Items", "Other" };
     private bool showFootprintOverlay = true;
     private string status = "";
     private Vector2 fileScroll;
@@ -66,7 +67,6 @@ internal sealed partial class StructureEditorUI :
     private int selectedTerrain = -1;
     private int editorTab;
     private int quickPlaceTab;
-    private int movementReferenceSelection = int.MinValue;
     private Vector2Int? lastBrushCell;
     private Vector2Int? lastSelectionCell;
     private readonly EditorPreviewGesture previewGesture = new();
@@ -126,11 +126,13 @@ internal sealed partial class StructureEditorUI :
         instance.AttachSession(session);
         instance.BuildPlacementCatalog();
         instance.RefreshFiles();
+        instance.FindRecovery();
     }
 
     private void Close()
     {
         if (!AllowDiscard(Close)) return;
+        RetireCheckpoint();
         open = false;
         // These are references to the game's existing prefab sprites, not
         // instantiated objects. Drop every editor-held reference on close.
@@ -152,6 +154,8 @@ internal sealed partial class StructureEditorUI :
         dirty = false;
         historyDirty = false;
         history.Reset(null);
+        historyChanges.Clear();
+        historyFullDiff = false;
         savedSnapshot = null;
         pendingOverwrite = null;
         InvalidateRenderOrder();
@@ -167,6 +171,9 @@ internal sealed partial class StructureEditorUI :
         // An emergency Mod Tools close must not discard an unsaved document.
         // Keep it in memory for the next editor open, without retaining sprites.
         open = false;
+        EndLeftPreviewStroke();
+        FlushHistory();
+        Checkpoint();
         spritePreviews.Clear();
         spriteVariants.Clear();
         ClearRenderCaches();
@@ -232,6 +239,7 @@ internal sealed partial class StructureEditorUI :
         if (GUILayout.Button("Close", GUILayout.Width(90)))
             Close();
         GUILayout.EndHorizontal();
+        if (!open) { GUILayout.EndArea(); return; }
 
         GUILayout.BeginHorizontal();
         DrawFilePanel();
@@ -249,6 +257,8 @@ internal sealed partial class StructureEditorUI :
     {
         GUILayout.BeginVertical(GUI.skin.box, GUILayout.Width(230));
         GUILayout.Label("Structure files");
+        if (availableDraft != null && GUILayout.Button("Recover unsaved copy"))
+            Load(availableDraft);
         if (GUILayout.Button("New Blank Structure"))
             CreateBlankStructure();
         if (GUILayout.Button("Refresh"))
@@ -334,6 +344,13 @@ internal sealed partial class StructureEditorUI :
         showRoofOverlay = GUILayout.Toggle(showRoofOverlay, "Roof Overlay", GUI.skin.button, GUILayout.Width(105));
         GUILayout.EndHorizontal();
 
+        if (deleteBrush)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Erase:", GUILayout.Width(48));
+            deleteLayer = GUILayout.Toolbar(deleteLayer, DeleteLayers);
+            GUILayout.EndHorizontal();
+        }
         DrawPlacementRulesToggle();
         DrawPreviewDiagnostics();
         Rect preview = GUILayoutUtility.GetRect(
@@ -355,7 +372,7 @@ internal sealed partial class StructureEditorUI :
                 DrawCachedPreview(clippedPreview, clippedCenter);
             }
             GUI.EndGroup();
-            HandlePreviewInput(preview, center);
+            if (!buildingPreview) HandlePreviewInput(preview, center);
         }
         DrawRoofLegend(preview);
         GUILayout.Label(
@@ -482,8 +499,9 @@ internal sealed partial class StructureEditorUI :
                 DrawObjectSelection(preview, center, selectionBounds);
                 continue;
             }
-            if (!showFootprintOverlay && i != selectedObject && GetSpritePreviews(item.prefabName).Count > 0) continue;
-            DrawObject(preview, center, item,
+            bool hasVisual = objectSelectionBounds.ContainsKey(i);
+            if (!showFootprintOverlay && i != selectedObject && hasVisual) continue;
+            DrawObject(preview, center, item, hasVisual,
                 i == selectedObject
                     ? new Color(1f, 0.75f, 0.1f, 0.95f)
                     : new Color(
@@ -507,30 +525,43 @@ internal sealed partial class StructureEditorUI :
 
     private void EnsureRenderOrder()
     {
-        if (!renderOrderDirty &&
-            ReferenceEquals(renderOrderStructure, structure))
+        if (!renderOrderDirty && ReferenceEquals(renderOrderStructure, structure) &&
+            (visualChanges.Count == 0 || TryPatchPreview()))
             return;
 
         previewSurfaceValid = false;
-        previewDrawCommands.Clear();
-        previewProblems.Clear();
-        for (int i = 0; i < structure!.supportingTerrain.Count; i++)
+        if (!buildingPreview)
         {
+            ResetIncrementalPreview();
+            previewDrawCommands.Clear();
+            previewProblems.Clear();
+            renderOrderDirty = true;
+            buildingPreview = true;
+        }
+        double deadline = PreviewMilliseconds() + 6;
+        int tiles = structure!.supportingTerrain.Count;
+        while (previewCursor < tiles)
+        {
+            int i = previewCursor++;
             var terrain = structure.supportingTerrain[i];
             AddPreviewCommands(terrain.prefabName, terrain.x, terrain.y, terrain.z,
                 terrain.spriteVariantIndex, -1, terrainIndex: i);
+            if (YieldPreview(deadline)) return;
         }
-        for (int i = 0; i < structure.objects.Count; i++)
+        while (previewCursor < tiles + structure.objects.Count)
         {
+            int i = previewCursor++ - tiles;
             var item = structure.objects[i];
             if (!AddItemPreviewCommands(item, i))
                 AddPreviewCommands(item.prefabName, item.x, item.y, item.z,
                     item.spriteVariantIndex, item.turnableIndex, objectIndex: i);
+            if (YieldPreview(deadline)) return;
         }
         previewDrawCommands.Sort((left, right) => left.key.CompareTo(right.key));
         RebuildPreviewIndex();
         renderOrderStructure = structure;
         renderOrderDirty = false;
+        buildingPreview = false;
     }
 
     private void AddPreviewCommands(string prefabName, float x, float y, float z,
@@ -584,13 +615,11 @@ internal sealed partial class StructureEditorUI :
     }
 
     private void DrawObject(
-        Rect preview, Vector2 center, StructureObject item, Color markerColor)
+        Rect preview, Vector2 center, StructureObject item, bool hasVisual, Color markerColor)
     {
-        List<SpritePreview> previews = GetSpritePreviews(item.prefabName);
-
         // A full one-world-unit square matches prefab_tile_rock and makes the
         // serialized coordinate footprint unambiguous.
-        float markerAlpha = previews.Count == 0
+        float markerAlpha = !hasVisual
             ? Mathf.Max(markerColor.a, 0.35f)
             : markerColor.a > 0f ? 0.28f : 0f;
         if (markerAlpha <= 0f)
@@ -744,24 +773,37 @@ internal sealed partial class StructureEditorUI :
         }
     }
 
-    private void MarkStructureDirty(bool geometryChanged = true, bool renderChanged = false,
-        bool zonesChanged = true, object? changedRecord = null)
+    private void MarkHistoryDirty()
     {
         dirty = true;
         historyDirty = true;
         historyDeadline = Event.current != null && Event.current.rawType == EventType.KeyDown
             ? Time.realtimeSinceStartup + 0.35f : 0f;
-        editRevision++;
+    }
+
+    private void MarkStructureDirty(bool geometryChanged = true, bool renderChanged = false,
+        bool zonesChanged = true, object? changedRecord = null, bool sameTerrainCell = false)
+    {
+        MarkHistoryDirty();
+        if (changedRecord == null) historyFullDiff = true;
+        else historyChanges.Add(changedRecord);
         if (zonesChanged) zoneRevision++;
         if (geometryChanged)
         {
-            geometryDirty = true;
-            cachedCells.Clear();
+            if (changedRecord is StructureObject changedObject) cachedCells.Remove(changedObject);
+            else if (changedRecord == null) cachedCells.Clear();
+            if (sameTerrainCell) roofMapDirty = true;
+            else if (!geometryDirty && !TryAppendGeometry(changedRecord)) geometryDirty = true;
+            // A single placement has already passed CheckPlacement (including
+            // slot checks). Imported documents and bulk edits still need a scan.
+            if (changedRecord != null && conflictRevision == placementRevision &&
+                ReferenceEquals(conflictStructure, structure) && cachedPlacementConflict == null)
+                conflictRevision++;
             placementRevision++;
             if (changedRecord == null) placementIndexDirty = true;
             else if (!placementIndexDirty) IndexPlacementRecord(changedRecord);
         }
-        if (geometryChanged || renderChanged) InvalidateVisuals();
+        if (geometryChanged || renderChanged) QueueVisual(changedRecord);
     }
 
     private void InvalidateRenderOrder()
@@ -776,6 +818,7 @@ internal sealed partial class StructureEditorUI :
 
     private void InvalidateVisuals()
     {
+        ResetIncrementalPreview();
         previewVisualRevision++;
         previewSurfaceValid = false;
         renderOrderDirty = true;
@@ -820,6 +863,7 @@ internal sealed partial class StructureEditorUI :
     {
         if (sharedVariants.TryGetValue(prefabName, out var cached)) return cached;
         List<Sprite> result = new();
+        bool inspected = false, hasSpriteFields = false;
         try
         {
             GameObject? prefab =
@@ -836,21 +880,13 @@ internal sealed partial class StructureEditorUI :
                                  BindingFlags.Public |
                                  BindingFlags.NonPublic))
                     {
-                        if (field.FieldType == typeof(Sprite[]) &&
-                            field.GetValue(component) is Sprite[] sprites)
-                        {
+                        if (!typeof(IEnumerable<Sprite>).IsAssignableFrom(field.FieldType)) continue;
+                        hasSpriteFields = true;
+                        if (field.GetValue(component) is IEnumerable<Sprite> sprites)
                             result.AddRange(sprites.Where(sprite => sprite != null));
-                        }
-                        else if (typeof(IEnumerable<Sprite>).IsAssignableFrom(
-                                     field.FieldType) &&
-                                 field.GetValue(component) is
-                                     IEnumerable<Sprite> spriteList)
-                        {
-                            result.AddRange(
-                                spriteList.Where(sprite => sprite != null));
-                        }
                     }
                 }
+                inspected = true;
             }
         }
         catch (Exception exception)
@@ -861,7 +897,9 @@ internal sealed partial class StructureEditorUI :
         }
 
         var variants = result.Distinct().ToArray();
-        if (variants.Length > 0) sharedVariants[prefabName] = variants;
+        // A resolved prefab without variant fields is a stable negative for
+        // this scene. Empty sprite lists can still be populated by another mod.
+        if (inspected && (variants.Length > 0 || !hasSpriteFields)) sharedVariants[prefabName] = variants;
         return variants;
     }
 
@@ -880,14 +918,20 @@ internal sealed partial class StructureEditorUI :
         GUI.color = old;
     }
 
+    private static bool IsPreviewInputPass(EventType type) =>
+        type is not (EventType.Layout or EventType.Repaint or EventType.Used);
+
     private void HandlePreviewInput(Rect preview, Vector2 center)
     {
         Event current = Event.current;
+        // Layout provides a dummy preview rect, often between every drag
+        // event. Never treat it as the pointer leaving a brush stroke.
+        if (!IsPreviewInputPass(current.type)) return;
         // A text field/scrollbar owns a drag even if the pointer leaves its
         // rectangle and crosses the preview. Never turn that into paint/pan.
-        if (GUIUtility.hotControl != 0) return;
-        if (pendingDiscardAction != null || !preview.Contains(current.mousePosition))
+        if (GUIUtility.hotControl != 0 || pendingDiscardAction != null || !preview.Contains(current.mousePosition))
         {
+            lastBrushCell = null;
             lastPlanningCell = null;
             zoneStroke.BreakPath();
             return;
@@ -896,6 +940,7 @@ internal sealed partial class StructureEditorUI :
         if (current.type == EventType.MouseDrag && !previewGesture.Owns(current.button)) return;
         if (current.type == EventType.ScrollWheel)
         {
+            lastPlanningCell = lastBrushCell = null;
             zoneStroke.BreakPath();
             float next = Mathf.Clamp(zoom * Mathf.Pow(1.12f, -current.delta.y), 8f, 60f);
             Vector2 pointer = current.mousePosition - preview.center;
@@ -907,6 +952,7 @@ internal sealed partial class StructureEditorUI :
 
         if (current.type == EventType.MouseDrag && current.button == 2)
         {
+            lastBrushCell = null;
             lastPlanningCell = null;
             zoneStroke.BreakPath();
             previewPan += current.delta;
@@ -971,7 +1017,8 @@ internal sealed partial class StructureEditorUI :
                 if (!lastBrushCell.HasValue || lastBrushCell.Value != cell)
                 {
                     brushStroke = true;
-                    PlaceBrushObject(cell, PreviewToWorldPoint(center, current.mousePosition));
+                    foreach (var point in BrushPath(cell))
+                        PlaceBrushObject(point, point == cell ? PreviewToWorldPoint(center, current.mousePosition) : null);
                     lastBrushCell = cell;
                 }
                 current.Use();
@@ -1039,6 +1086,14 @@ internal sealed partial class StructureEditorUI :
             origin.y - (screenPoint.y - center.y) / zoom);
     }
 
+    private IEnumerable<Vector2Int> BrushPath(Vector2Int cell)
+    {
+        if (!lastBrushCell.HasValue) { yield return cell; yield break; }
+        var from = lastBrushCell.Value;
+        foreach (var point in PlanningTiles.Stroke(from.x, from.y, cell.x, cell.y).Skip(1))
+            yield return new Vector2Int(point.X, point.Y);
+    }
+
     private void PlaceBrushObject(Vector2Int cell, Vector2? freePosition = null)
     {
         if (structure == null)
@@ -1047,8 +1102,9 @@ internal sealed partial class StructureEditorUI :
         { status = "Enter a valid Z within ±10,000,000 before placing."; return; }
         if (IsQuickPlaceSupportingTerrain(brushPrefabName))
         {
-            SupportingTerrain existingTerrain =
-                structure.supportingTerrain.FirstOrDefault(item =>
+            CollectPlacementCandidates(new[] { cell });
+            SupportingTerrain? existingTerrain =
+                placementCandidates.OfType<SupportingTerrain>().FirstOrDefault(item =>
                     item.x == cell.x &&
                     item.y == cell.y &&
                     item.prefabName.Equals(
@@ -1057,8 +1113,7 @@ internal sealed partial class StructureEditorUI :
             var terrain = existingTerrain?.PlacementDraft() ?? new SupportingTerrain
                 { prefabName = brushPrefabName, x = cell.x, y = cell.y };
             terrain.z = z;
-            terrain.hasMapZoneName = !string.IsNullOrWhiteSpace(terrainBrushZone);
-            terrain.mapZoneName = terrainBrushZone;
+            ZonePainting.SetBrushZone(terrain, terrainBrushZone);
             PlaceEditorTerrain(terrain, true, existingTerrain);
             return;
         }
@@ -1083,14 +1138,28 @@ internal sealed partial class StructureEditorUI :
         addY = Format(position.y);
     }
 
+    private bool EraseLayer(object record)
+    {
+        if (deleteLayer == 0) return true;
+        string name = record is SupportingTerrain t ? t.prefabName : ((StructureObject)record).prefabName;
+        var slot = GetPlacementSlot(name);
+        if (slot == PlacementSlot.Wall) return deleteLayer == 2;
+        if (slot == PlacementSlot.Ground) return deleteLayer == 3;
+        if (slot == PlacementSlot.WaterOverlay) return deleteLayer == 4;
+        if (record is StructureObject o && StructureItemData.IsItem(o)) return deleteLayer == 5;
+        return deleteLayer == (GetQuickPlaceCategory(name) == 2 ? 1 : 6);
+    }
+
     private void DeleteAtCell(Vector2Int cell)
     {
         if (structure == null)
             return;
 
-        var cells = new HashSet<Vector2Int> { cell };
+        // Gather the interpolated segment before compacting either list.
+        // Multi-cell objects crossed more than once are still removed once.
+        var cells = new HashSet<Vector2Int>(BrushPath(cell));
         CollectPlacementCandidates(cells);
-        var targets = new HashSet<object>(placementCandidates.Where(record => RecordOccupies(record, cells)));
+        var targets = new HashSet<object>(placementCandidates.Where(record => RecordOccupies(record, cells) && EraseLayer(record)));
         int removed = RemoveIndexedRecords(targets);
         if (removed == 0)
         {
@@ -1104,9 +1173,7 @@ internal sealed partial class StructureEditorUI :
         bool wasDirty = placementIndexDirty;
         MarkStructureDirty();
         placementIndexDirty = wasDirty;
-        status =
-            $"Deleted {removed} record(s) at " +
-            $"{cell.x}, {cell.y}.";
+        status = $"Deleted {removed} record(s) along {cells.Count} cell(s).";
     }
 
     private Vector2 WorldToPreview(Vector2 center, float x, float y)
@@ -1124,17 +1191,21 @@ internal sealed partial class StructureEditorUI :
     {
         if (structure == null)
             return Vector2.zero;
-        IEnumerable<Vector2> points = structure.objects
-            .Select(item => new Vector2(item.x, item.y))
-            .Concat(structure.supportingTerrain.Select(
-                item => new Vector2(item.x, item.y)));
-        if (!points.Any())
-            points = structure.planningTiles.Select(item => new Vector2(item.x, item.y));
-        if (!points.Any())
-            return Vector2.zero;
-        return new Vector2(
-            (points.Min(point => point.x) + points.Max(point => point.x)) / 2f,
-            (points.Min(point => point.y) + points.Max(point => point.y)) / 2f);
+        float left = float.PositiveInfinity, bottom = float.PositiveInfinity;
+        float right = float.NegativeInfinity, top = float.NegativeInfinity;
+        void Include(float x, float y)
+        {
+            left = Mathf.Min(left, x); right = Mathf.Max(right, x);
+            bottom = Mathf.Min(bottom, y); top = Mathf.Max(top, y);
+        }
+        foreach (var item in structure.objects) Include(item.x, item.y);
+        foreach (var tile in structure.supportingTerrain) Include(tile.x, tile.y);
+        if (!EditorStructureMove.HasContent(structure))
+        {
+            if (structure.planningTiles.Count == 0) return Vector2.zero;
+            foreach (var mark in structure.planningTiles) Include(mark.x, mark.y);
+        }
+        return new Vector2((left + right) / 2f, (bottom + top) / 2f);
     }
 
     private void DrawDetailsPanel()
@@ -1279,30 +1350,23 @@ internal sealed partial class StructureEditorUI :
     {
         GUILayout.Space(8);
         GUILayout.Label("Move entire structure");
-        Vector2 movementReference = GetMovementReferenceCoordinate();
-        int movementSelectionKey =
-            selectedObject >= 0
-                ? selectedObject
-                : selectedTerrain >= 0 ? -selectedTerrain - 2 : -1;
-        if (movementReferenceSelection != movementSelectionKey)
+        if (structure == null || !EditorStructureMove.HasContent(structure))
         {
-            offsetX = Format(movementReference.x);
-            offsetY = Format(movementReference.y);
-            movementReferenceSelection = movementSelectionKey;
+            GUILayout.Label("No objects or terrain to move. Planning marks stay in place.");
+            return;
         }
-        GUILayout.Label(
-            selectedObject >= 0 && selectedObject < structure!.objects.Count
-                ? $"Selected-object reference: {Format(movementReference.x)}, " +
-                  $"{Format(movementReference.y)}"
-                : selectedTerrain >= 0 &&
-                  selectedTerrain < structure!.supportingTerrain.Count
-                    ? $"Selected-terrain reference: " +
-                      $"{Format(movementReference.x)}, " +
-                      $"{Format(movementReference.y)}"
-                : $"Top-left reference: {Format(movementReference.x)}, " +
-                  $"{Format(movementReference.y)}  (red dot)");
-        offsetX = LabeledTextField("Target X", offsetX);
-        offsetY = LabeledTextField("Target Y", offsetY);
+        GUILayout.Label("Planning marks stay at their world coordinates.");
+        Vector2 movementReference = GetMovementReferenceCoordinate();
+        bool hasObject = selectedObject >= 0 && selectedObject < structure.objects.Count;
+        bool hasTerrain = selectedTerrain >= 0 && selectedTerrain < structure.supportingTerrain.Count;
+        object anchor = hasObject ? structure.objects[selectedObject] :
+            hasTerrain ? structure.supportingTerrain[selectedTerrain] : structure;
+        moveTarget.Observe(anchor, movementReference.x, movementReference.y);
+        string label = hasObject ? "Selected-object" : hasTerrain ? "Selected-terrain" : "Top-left";
+        GUILayout.Label($"{label} reference: {Format(movementReference.x)}, " +
+            Format(movementReference.y) + (hasObject || hasTerrain ? "" : "  (red dot)"));
+        moveTarget.X = LabeledTextField("Target X", moveTarget.X);
+        moveTarget.Y = LabeledTextField("Target Y", moveTarget.Y);
         if (GUILayout.Button(
                 selectedObject >= 0 || selectedTerrain >= 0
                     ? "Move selected reference to coordinate"
@@ -1337,7 +1401,7 @@ internal sealed partial class StructureEditorUI :
         {
             ChangeTerrainPlacement(item, item.x, nextY);
         }
-        if (z != Format(item.z)) SetFloat(z, value => item.z = value, item.z);
+        if (z != Format(item.z)) SetFloat(item, z, value => item.z = value, item.z);
         string currentZone =
             item.hasMapZoneName ? item.mapZoneName : "";
         if (zone != currentZone)
@@ -1345,32 +1409,10 @@ internal sealed partial class StructureEditorUI :
             item.mapZoneName = zone;
             item.hasMapZoneName = true;
             terrainBrushZone = zone;
-            MarkStructureDirty(geometryChanged: false);
+            MarkStructureDirty(geometryChanged: false, changedRecord: item);
         }
 
-        Sprite[] variants = GetSpriteVariants(item.prefabName);
-        if (variants.Length > 1)
-        {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(
-                $"Sprite: {item.spriteVariantIndex + 1}/{variants.Length}");
-            if (GUILayout.Button("Previous", GUILayout.Width(75)))
-            {
-                item.spriteVariantIndex =
-                    (item.spriteVariantIndex - 1 + variants.Length) %
-                    variants.Length;
-                item.lockSpriteVariant = true;
-                MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false);
-            }
-            if (GUILayout.Button("Next", GUILayout.Width(55)))
-            {
-                item.spriteVariantIndex =
-                    (item.spriteVariantIndex + 1) % variants.Length;
-                item.lockSpriteVariant = true;
-                MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false);
-            }
-            GUILayout.EndHorizontal();
-        }
+        DrawSpritePicker(item, item.prefabName, ref item.spriteVariantIndex, ref item.lockSpriteVariant);
 
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Left")) ChangeTerrainPlacement(item, item.x - 1, item.y);
@@ -1381,26 +1423,9 @@ internal sealed partial class StructureEditorUI :
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Duplicate"))
         {
-            PlaceEditorTerrain(new SupportingTerrain
-            {
-                prefabName = item.prefabName,
-                x = item.x + 1,
-                y = item.y,
-                z = item.z,
-                spriteVariantIndex = item.spriteVariantIndex,
-                lockSpriteVariant = item.lockSpriteVariant,
-                hasMapZoneName = item.hasMapZoneName,
-                mapZoneName = item.mapZoneName,
-                components = (item.components ??
-                              new List<StructureComponent>())
-                    .Select(component => new StructureComponent
-                    {
-                        type = component.type,
-                        hierarchyPath = component.hierarchyPath,
-                        componentIndex = component.componentIndex,
-                        dataBase64 = component.dataBase64
-                    }).ToList()
-            }, false);
+            var copy = (SupportingTerrain)EditorDocumentCopy.Copy(item)!;
+            copy.x++;
+            PlaceEditorTerrain(copy, false);
         }
         if (GUILayout.Button("Delete"))
         {
@@ -1433,7 +1458,7 @@ internal sealed partial class StructureEditorUI :
         // rules back on must not snap a previously free-placed object.
         if (x != displayedX && TryFloat(x, out float nextX)) ChangeObjectPlacement(item, nextX, item.y);
         if (y != displayedY && TryFloat(y, out float nextY)) ChangeObjectPlacement(item, item.x, nextY);
-        if (z != Format(item.z)) SetFloat(z, value => item.z = value, item.z);
+        if (z != Format(item.z)) SetFloat(item, z, value => item.z = value, item.z);
 
         if (PrefabHasSign(item.prefabName) ||
             item.hasEditableSignMessage)
@@ -1447,7 +1472,7 @@ internal sealed partial class StructureEditorUI :
             {
                 item.signMessage = nextMessage;
                 item.hasEditableSignMessage = true;
-                MarkStructureDirty(geometryChanged: false, zonesChanged: false);
+                MarkStructureDirty(geometryChanged: false, zonesChanged: false, changedRecord: item);
             }
         }
 
@@ -1464,7 +1489,7 @@ internal sealed partial class StructureEditorUI :
                 item.mapZoneName = nextZone;
                 item.hasMapZoneName = true;
                 terrainBrushZone = nextZone;
-                MarkStructureDirty(geometryChanged: false);
+                MarkStructureDirty(geometryChanged: false, changedRecord: item);
             }
         }
 
@@ -1477,88 +1502,25 @@ internal sealed partial class StructureEditorUI :
         if (nextRangeExtender != item.npcInteractionRangeExtender)
         {
             item.npcInteractionRangeExtender = nextRangeExtender;
-            MarkStructureDirty(geometryChanged: false, zonesChanged: false);
+            MarkStructureDirty(geometryChanged: false, zonesChanged: false, changedRecord: item);
         }
 
         int rotationCount = GetTurnableSpriteCount(item.prefabName);
-        if (rotationCount > 0)
+        if (rotationCount > 1)
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(
-                $"Furniture rotation: {item.turnableIndex + 1}/{rotationCount}");
-            if (GUILayout.Button("Previous", GUILayout.Width(75)))
-            {
-                ChangeObjectPlacement(item, item.x, item.y,
-                    (item.turnableIndex - 1 + rotationCount) % rotationCount);
-            }
-            if (GUILayout.Button("Next", GUILayout.Width(55)))
-            {
-                ChangeObjectPlacement(item, item.x, item.y,
-                    (item.turnableIndex + 1) % rotationCount);
-            }
-            GUILayout.EndHorizontal();
+            int rotation = item.turnableIndex < 0 ? GetDefaultTurnableIndex(item.prefabName) : item.turnableIndex;
+            int next = DrawChoice("Furniture rotation", rotation, rotationCount);
+            if (next != rotation) ChangeObjectPlacement(item, item.x, item.y, next);
         }
-
-        Sprite[] variants = item.turnableIndex >= 0
-            ? Array.Empty<Sprite>()
-            : GetSpriteVariants(item.prefabName);
-        if (variants.Length > 1)
-        {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(
-                $"Sprite: {item.spriteVariantIndex + 1}/{variants.Length}");
-            if (GUILayout.Button("Previous", GUILayout.Width(75)))
-            {
-                item.spriteVariantIndex =
-                    (item.spriteVariantIndex - 1 + variants.Length) %
-                    variants.Length;
-                item.lockSpriteVariant = true;
-                MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false);
-            }
-            if (GUILayout.Button("Next", GUILayout.Width(55)))
-            {
-                item.spriteVariantIndex =
-                    (item.spriteVariantIndex + 1) % variants.Length;
-                item.lockSpriteVariant = true;
-                MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false);
-            }
-            GUILayout.EndHorizontal();
-        }
+        if (item.turnableIndex < 0)
+            DrawSpritePicker(item, item.prefabName, ref item.spriteVariantIndex, ref item.lockSpriteVariant);
 
         DrawNudgeControls(item);
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Duplicate"))
         {
-            StructureObject copy = new()
-            {
-                prefabName = item.prefabName,
-                x = item.x + 1,
-                y = item.y,
-                z = item.z,
-                npcInteractionRangeExtender =
-                    item.npcInteractionRangeExtender,
-                turnableIndex = item.turnableIndex,
-                spriteVariantIndex = item.spriteVariantIndex,
-                lockSpriteVariant = item.lockSpriteVariant,
-                hasEditableSignMessage =
-                    item.hasEditableSignMessage,
-                signMessage = item.signMessage,
-                hasMapZoneName = item.hasMapZoneName,
-                mapZoneName = item.mapZoneName,
-                occupiedOffsets = (item.occupiedOffsets ??
-                    new List<StructurePosition>())
-                    .Select(offset => new StructurePosition
-                        { x = offset.x, y = offset.y }).ToList(),
-                components = (item.components ??
-                              new List<StructureComponent>())
-                    .Select(component => new StructureComponent
-                    {
-                        type = component.type,
-                        hierarchyPath = component.hierarchyPath,
-                        componentIndex = component.componentIndex,
-                        dataBase64 = component.dataBase64
-                    }).ToList()
-            };
+            var copy = (StructureObject)EditorDocumentCopy.Copy(item)!;
+            copy.x++;
             PlaceEditorObject(copy, false);
         }
         if (GUILayout.Button("Delete"))
@@ -1568,6 +1530,29 @@ internal sealed partial class StructureEditorUI :
             MarkStructureDirty();
         }
         GUILayout.EndHorizontal();
+    }
+
+    private static int DrawChoice(string label, int index, int count)
+    {
+        GUILayout.BeginHorizontal();
+        GUILayout.Label(index < 0 ? $"{label}: Default" : $"{label}: {index % count + 1}/{count}");
+        if (GUILayout.Button("Previous", GUILayout.Width(75)))
+            index = StructureAlgorithms.StepChoice(index, count, false);
+        if (GUILayout.Button("Next", GUILayout.Width(55)))
+            index = StructureAlgorithms.StepChoice(index, count, true);
+        GUILayout.EndHorizontal();
+        return index;
+    }
+
+    private void DrawSpritePicker(object record, string prefabName, ref int index, ref bool locked)
+    {
+        int count = GetSpriteVariants(prefabName).Length;
+        if (count <= 1) return;
+        int next = DrawChoice("Sprite", index, count);
+        if (next == index) return;
+        index = next;
+        locked = true;
+        MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false, changedRecord: record);
     }
 
     private static bool PrefabHasSign(string prefabName)
@@ -1630,13 +1615,13 @@ internal sealed partial class StructureEditorUI :
         return value;
     }
 
-    private void SetFloat(string text, Action<float> set, float oldValue)
+    private void SetFloat(object record, string text, Action<float> set, float oldValue)
     {
         if (TryFloat(text, out float value) && value != oldValue)
         {
             set(value);
             // This control edits Z only: order changes, XY occupancy does not.
-            MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false);
+            MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false, changedRecord: record);
         }
     }
 
@@ -1864,29 +1849,32 @@ internal sealed partial class StructureEditorUI :
         if (!AllowDiscard(() => Load(path))) return;
         try
         {
-            StructureFile loaded =
-                ReadEditableFile(path, out int normalizedRecords, out string revision);
+            bool recovering = path.EndsWith(".draft", StringComparison.OrdinalIgnoreCase);
+            int normalizedRecords = 0;
+            string revision = StructureJsonFile.Missing;
+            StructureFile loaded = recovering ? EditorRecovery.Read(path) :
+                ReadEditableFile(path, out normalizedRecords, out revision);
+            RetireCheckpoint();
+            if (recovering) recovery = new EditorRecovery(path);
+            FindRecovery();
             ClearItemEditor();
             ResetDocumentTools();
             structure = loaded;
             InvalidateRenderOrder();
-            currentPath = path;
+            currentPath = recovering ? "" : path;
             currentRevision = revision;
-            saveAsName = Path.GetFileNameWithoutExtension(path);
+            saveAsName = recovering ? loaded.name + " recovered" : Path.GetFileNameWithoutExtension(path);
             selectedObject = -1;
             selectedTerrain = -1;
-            movementReferenceSelection = -1;
             previewPan = Vector2.zero;
             previewOrigin = CalculateStructureCenter();
-            Vector2 topLeft = GetTopLeftCoordinate();
-            offsetX = Format(topLeft.x);
-            offsetY = Format(topLeft.y);
-            dirty = normalizedRecords > 0;
+            dirty = recovering || normalizedRecords > 0;
             status = $"Loaded {loaded.objects.Count} objects and " +
                      $"{loaded.supportingTerrain.Count} terrain records." +
                      (normalizedRecords > 0
-                         ? $" Normalized {normalizedRecords} tile or footprint record(s). Save to keep the corrections."
+                         ? $" Normalized {normalizedRecords} tile, footprint or component list(s). Save to keep the corrections."
                          : "");
+            if (recovering) status = "Recovered as an unsaved copy. Use Save As to keep it.";
             ResetHistory();
         }
         catch (Exception exception)
@@ -1923,6 +1911,7 @@ internal sealed partial class StructureEditorUI :
                 serializedObjectsBase64 = ""
             };
             // Only discard the current item's draft once all sources have been read and merged.
+            RetireCheckpoint();
             ClearItemEditor();
             structure = combined;
             ResetDocumentTools();
@@ -1932,12 +1921,8 @@ internal sealed partial class StructureEditorUI :
             saveAsName = "Combined Structure";
             selectedObject = -1;
             selectedTerrain = -1;
-            movementReferenceSelection = -1;
             previewPan = Vector2.zero;
             previewOrigin = CalculateStructureCenter();
-            Vector2 topLeft = GetTopLeftCoordinate();
-            offsetX = Format(topLeft.x);
-            offsetY = Format(topLeft.y);
             MarkStructureDirty();
             ResetHistory();
             status =
@@ -1966,7 +1951,8 @@ internal sealed partial class StructureEditorUI :
                 "Only readable format-3 files can be edited safely.");
         file.objects ??= new List<StructureObject>();
         file.supportingTerrain ??= new List<SupportingTerrain>();
-        file.occupiedPositions ??= new List<StructurePosition>();
+        // Derived from the actual footprint on save; not part of an edit.
+        file.occupiedPositions = new List<StructurePosition>();
         file.planningTiles = PlanningTiles.Normalize(file.planningTiles);
         normalizedRecords = StructurePlacementPolicy.ValidateDocumentGeometry(file, repairMissingAnchor: true);
         normalizedRecords += StructureFileNormalizer.MoveTileObjectsToTerrain(file);
@@ -2013,6 +1999,7 @@ internal sealed partial class StructureEditorUI :
             return;
         }
         ClearItemEditor();
+        RetireCheckpoint();
         structure = blank;
         ResetDocumentTools();
         InvalidateRenderOrder();
@@ -2021,11 +2008,8 @@ internal sealed partial class StructureEditorUI :
         saveAsName = structure.name;
         selectedObject = -1;
         selectedTerrain = -1;
-        movementReferenceSelection = -1;
         previewPan = Vector2.zero;
         previewOrigin = Vector2.zero;
-        offsetX = "0";
-        offsetY = "0";
         dirty = false;
         ResetHistory();
         if (RefreshFiles()) status =
@@ -2077,65 +2061,19 @@ internal sealed partial class StructureEditorUI :
     private void MoveToCoordinate()
     {
         if (structure == null ||
-            !TryFloat(offsetX, out float targetX) ||
-            !TryFloat(offsetY, out float targetY))
+            !TryFloat(moveTarget.X, out float targetX) ||
+            !TryFloat(moveTarget.Y, out float targetY))
         {
             status = "Enter valid destination coordinates.";
             return;
         }
 
         Vector2 reference = GetMovementReferenceCoordinate();
-        float x = targetX - reference.x;
-        float y = targetY - reference.y;
-        if (!StructureAlgorithms.IsFinite(x) || !StructureAlgorithms.IsFinite(y) ||
-            structure.objects.Any(item => !StructurePlacementPolicy.FitsAt(item, item.x + x, item.y + y)) ||
-            structure.supportingTerrain.Any(item => Math.Abs(item.x + x) > 10000000 || Math.Abs(item.y + y) > 10000000) ||
-            structure.planningTiles.Any(item => Math.Abs(item.x + x) > 10000000 || Math.Abs(item.y + y) > 10000000))
-        {
-            status = "The destination is outside the supported coordinate range.";
-            return;
-        }
-        if ((structure.supportingTerrain.Count > 0 || structure.planningTiles.Count > 0 ||
-             structure.objects.Any(item => GetPlacementSlot(item.prefabName) != PlacementSlot.None)) &&
-            !StructureAlgorithms.IsGridTranslation(x, y))
-        {
-            status = "This structure contains ground, walls or planning cells. Use an integer tile displacement; " +
-                $"nearest aligned target: {Format(reference.x + Mathf.Round(x))}, {Format(reference.y + Mathf.Round(y))}.";
-            return;
-        }
-        // Even an integer translation can change RoundToInt at half-cell
-        // anchors (banker's rounding). Validate the proposed document first.
-        foreach (var item in structure.objects)
-            if (StructurePlans.OwnerConflictAt(item, item.x + x, item.y + y) is string ownerConflict)
-            { status = "Cannot move: " + ownerConflict; return; }
-        var translated = new StructureFile
-        {
-            objects = structure.objects.Where(item => GetPlacementSlot(item.prefabName) != PlacementSlot.None)
-                .Select(item => new StructureObject { prefabName = item.prefabName,
-                    x = item.x + x, y = item.y + y, occupiedOffsets = item.occupiedOffsets }).ToList(),
-            supportingTerrain = structure.supportingTerrain.Select(item => new SupportingTerrain
-                { prefabName = item.prefabName, x = item.x + Mathf.RoundToInt(x), y = item.y + Mathf.RoundToInt(y) }).ToList()
-        };
-        string? conflict = StructurePlacementPolicy.FindConflict(translated, GetPlacementSlot);
-        if (conflict != null) { status = "Cannot move: " + conflict; return; }
-        foreach (StructureObject item in structure.objects)
-        {
-            item.x += x;
-            item.y += y;
-        }
-        foreach (SupportingTerrain item in structure.supportingTerrain)
-        {
-            item.x += Mathf.RoundToInt(x);
-            item.y += Mathf.RoundToInt(y);
-        }
-        foreach (PlanningTile item in structure.planningTiles)
-        {
-            item.x += Mathf.RoundToInt(x);
-            item.y += Mathf.RoundToInt(y);
-        }
+        string? problem = EditorStructureMove.MoveTo(structure, reference.x, reference.y, targetX, targetY, GetPlacementSlot);
+        if (problem != null) { status = problem; return; }
         MarkStructureDirty();
-        status =
-            $"Moved the structure reference to {Format(targetX)}, {Format(targetY)}.";
+        Vector2 moved = GetMovementReferenceCoordinate();
+        status = $"Moved the structure reference to {Format(moved.x)}, {Format(moved.y)}.";
     }
 
     private bool SaveAs()
@@ -2162,17 +2100,9 @@ internal sealed partial class StructureEditorUI :
             foreach (var item in structure.objects)
                 if (StructurePlans.OwnerConflictAt(item, item.x, item.y) is string ownerConflict)
                 { status = "Cannot save: " + ownerConflict; return false; }
-            string? conflict = PlacementConflict();
+            string? conflict = StructurePlacementPolicy.FindConflict(structure, GetPlacementSlot);
             if (conflict != null) { status = "Cannot save: " + conflict; return false; }
-            var occupied = structure.objects
-                .SelectMany(GetObjectCells)
-                .Concat(structure.supportingTerrain.Select(
-                    item => new Vector2Int(item.x, item.y)))
-                .Distinct()
-                .OrderBy(item => item.x)
-                .ThenBy(item => item.y)
-                .Select(item => new StructurePosition { x = item.x, y = item.y })
-                .ToList();
+            var occupied = StructurePlacementPolicy.SavedPositions(structure);
             var document = structure.WithSaveHeader(Path.GetFileNameWithoutExtension(path), occupied);
             string expected = confirmedRevision ?? (string.Equals(path, currentPath, StringComparison.OrdinalIgnoreCase)
                 ? currentRevision : StructureJsonFile.Missing);
@@ -2185,7 +2115,10 @@ internal sealed partial class StructureEditorUI :
             currentRevision = revision;
             dirty = false;
             history.Record(structure);
+            historyFullDiff = false;
+            historyChanges.Clear();
             savedSnapshot = history.Current;
+            RetireCheckpoint();
             historyDirty = false;
             status = "Saved " + Path.GetFileName(path) + ".";
             return true;
@@ -2203,8 +2136,7 @@ internal sealed partial class StructureEditorUI :
         }
     }
 
-    private static string Format(float value) =>
-        value.ToString("0.###", CultureInfo.InvariantCulture);
+    private static string Format(float value) => StructureAlgorithms.FormatCoordinate(value);
 
     private Vector2 GetTopLeftCoordinate()
     {

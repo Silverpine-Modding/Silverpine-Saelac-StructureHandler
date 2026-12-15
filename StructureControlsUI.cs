@@ -80,7 +80,9 @@ internal sealed partial class StructureControlsUI :
             Silverpine.ModdingTools.ModUi.GetInventoryButtonTemplate(inventory);
         AddTitle(template, "Structure Handler");
         AddButton(template, "Structures Export", () => CloseAndRun(StructureTransfer.PromptExport));
-        AddButton(template, "Structures Import", () => ShowImportSelection(inventory));
+        var imports = ImportButtonRow("Import actions", 52);
+        ImportButton(template, imports, "Structures Import", () => ShowImportSelection(inventory), 52);
+        ImportButton(template, imports, $"Queue ({StructureSaveState.Pending.Count})", () => ShowQueue(inventory), 52);
         AddButton(template, "Repair Duplicate Terrain", () => CloseAndRun(TerrainRepair.Prompt));
         AddButton(template, StructureTransfer.TopLeftButtonLabel,
             () => CloseAndRun(() => StructureTransfer.ToggleTopLeft(_ => { })));
@@ -138,6 +140,7 @@ internal sealed partial class StructureControlsUI :
 
     private void ClearPanel()
     {
+        page++;
         foreach (Transform child in transform.Cast<Transform>().ToArray())
         {
             // Destroy is deferred; remove old controls from layout and input now.

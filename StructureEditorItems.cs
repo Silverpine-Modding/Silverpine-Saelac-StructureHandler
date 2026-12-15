@@ -16,6 +16,7 @@ internal sealed partial class StructureEditorUI
     private Vector2 itemCatalogScroll, itemDescriptionScroll, itemLetterScroll;
     private Item? itemDraft;
     private StructureObject? draftRecord, furnitureItemTemplate;
+    private string? itemReadError;
     private string draftName = "", draftDescription = "", originalItemName = "", originalItemDescription = "";
     private string draftSender = "", draftLetter = "", originalSender = "", originalLetter = "";
     private int draftRotation;
@@ -69,6 +70,9 @@ internal sealed partial class StructureEditorUI
     {
         itemCatalogLoaded = true;
         itemModelAvailability.Clear();
+        itemPreviewErrors.Clear();
+        foreach (var failed in itemPreviewCache.Where(p => p.Value.Item == null).Select(p => p.Key).ToArray())
+            itemPreviewCache.Remove(failed);
         foreach (var record in itemVisuals.Keys.ToArray()) DiscardItemVisual(record);
         InvalidateVisuals();
         itemCatalog.Clear();
@@ -108,6 +112,8 @@ internal sealed partial class StructureEditorUI
         }
         catch (Exception exception)
         {
+            itemBrush = false;
+            draftRecord = null;
             itemDraft = null;
             furnitureItemTemplate = null;
             status = "Cannot edit this item safely: " + exception.Message;
@@ -180,21 +186,35 @@ internal sealed partial class StructureEditorUI
     {
         if (!ReferenceEquals(draftRecord, record))
         {
+            draftRecord = record;
+            furnitureItemTemplate = null;
+            itemReadError = null;
             try
             {
                 itemDraft = StructureItemData.Read(record, out int rotation);
                 SetItemDraftFields(itemDraft, rotation);
-                draftRecord = record;
-                furnitureItemTemplate = null;
             }
             catch (Exception exception)
             {
-                GUILayout.Label("Item data cannot be edited: " + exception.Message);
-                GUILayout.Label("The original component data is preserved.");
-                return;
+                itemDraft = null;
+                itemReadError = exception.Message;
             }
         }
-        GUILayout.Label("Selected item: " + itemDraft!.name);
+        if (itemDraft == null)
+        {
+            GUILayout.Label("Item data cannot be edited: " + itemReadError);
+            GUILayout.Label("The original component data is preserved.");
+            if (GUILayout.Button("Retry reading item"))
+            {
+                draftRecord = null;
+                itemPreviewCache.Remove(record);
+                DiscardItemVisual(record);
+                QueueVisual(record);
+            }
+            if (GUILayout.Button("Delete item")) DeleteSelectedItem(record);
+            return;
+        }
+        GUILayout.Label("Selected item: " + itemDraft.name);
         string displayedX = Format(record.x), displayedY = Format(record.y);
         GUILayout.Label("Coordinates: press Enter to apply");
         string x = CoordinateTextField(record, "X", displayedX);
@@ -210,7 +230,7 @@ internal sealed partial class StructureEditorUI
                 Item result = CustomizedItem();
                 StructureItemData.Write(record, result, draftRotation);
                 draftRecord = null;
-                MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false);
+                MarkStructureDirty(geometryChanged: false, renderChanged: true, zonesChanged: false, changedRecord: record);
                 status = "Item changes saved in the structure. Save JSON to keep them.";
             }
             catch (Exception exception) { status = exception.Message; }
@@ -229,14 +249,17 @@ internal sealed partial class StructureEditorUI
             }
             catch (Exception exception) { status = exception.Message; }
         }
-        if (GUILayout.Button("Delete item"))
-        {
-            structure!.objects.Remove(record);
-            selectedObject = -1;
-            itemDraft = null; draftRecord = null;
-            MarkStructureDirty();
-        }
+        if (GUILayout.Button("Delete item")) DeleteSelectedItem(record);
         GUILayout.EndHorizontal();
+    }
+
+    private void DeleteSelectedItem(StructureObject record)
+    {
+        structure!.objects.Remove(record);
+        selectedObject = -1;
+        itemDraft = null;
+        draftRecord = null;
+        MarkStructureDirty();
     }
 
     private void DrawItemCustomization()
@@ -357,8 +380,7 @@ internal sealed partial class StructureEditorUI
                 StructureObject record;
                 if (furnitureItemTemplate != null)
                 {
-                    record = (StructureObject)StringSerializationAPI.Deserialize(typeof(StructureObject),
-                        StringSerializationAPI.Serialize(typeof(StructureObject), furnitureItemTemplate));
+                    record = (StructureObject)EditorDocumentCopy.Copy(furnitureItemTemplate)!;
                     var profile = Profile(record.prefabName);
                     record.x = ShouldSnap(profile) ? Mathf.Round(x) : x;
                     record.y = ShouldSnap(profile) ? Mathf.Round(y) + profile.Snap / 32f : y;
@@ -435,8 +457,13 @@ internal sealed partial class StructureEditorUI
         itemPreviewFrame = Time.frameCount;
         // A single native model render cannot be interrupted, but never start a
         // second expensive job after the budget expires. At most four icons/frame.
-        if (itemPreviewQueue.Process(GenerateItemPreview, PreviewMilliseconds, 2, 4) > 0)
-            InvalidateVisuals();
+        itemPreviewQueue.Process(RefreshItemPreview, PreviewMilliseconds, 2, 4);
+    }
+
+    private void RefreshItemPreview(StructureObject record)
+    {
+        GenerateItemPreview(record);
+        QueueVisual(record);
     }
 
     private static double PreviewMilliseconds() =>
@@ -479,7 +506,7 @@ internal sealed partial class StructureEditorUI
                 sprite = SpinningItemManager.Instance.GetPreview(item, true, rotation, true);
                 // Match WorldItem.GetSprite: very thin models can have an empty
                 // view at one angle; the game advances until a visible one exists.
-                for (int attempt = 1; attempt < 16 && (sprite == null || sprite.texture == null); attempt++)
+                for (int attempt = 1; attempt < 8 && (sprite == null || sprite.texture == null); attempt++)
                     sprite = SpinningItemManager.Instance.GetPreview(item, true, (rotation + attempt * 45) % 360, true);
             }
             else

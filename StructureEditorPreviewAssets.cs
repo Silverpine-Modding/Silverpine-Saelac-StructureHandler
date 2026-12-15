@@ -40,7 +40,8 @@ internal sealed partial class StructureEditorUI
 
     private void Update()
     {
-        if (!open || previewRetries.Count == 0 || Time.realtimeSinceStartup < nextPreviewRetry) return;
+        if (open) Checkpoint();
+        if (!open || buildingPreview || previewRetries.Count == 0 || Time.realtimeSinceStartup < nextPreviewRetry) return;
         nextPreviewRetry = Time.realtimeSinceStartup + 1;
         previewRetries.Retain(previewProblems.Keys);
         foreach (string name in previewRetries.TakeDue(Time.realtimeSinceStartup, 4))
@@ -52,10 +53,27 @@ internal sealed partial class StructureEditorUI
             {
                 previewRetries.Remove(name);
                 previewProblems.Remove(name);
+                InvalidateRecoveredPrefab(name);
                 InvalidateVisuals();
             }
             else if (!SamePreviewParts(old, recovered)) InvalidateVisuals();
         }
+    }
+
+    private void InvalidateRecoveredPrefab(string name)
+    {
+        // A late registration can add a collider on a neighboring cell or
+        // change an inferred ground slot into a water overlay. The old spatial
+        // index cannot find that collider, even if Profile now resolves it.
+        placementProfiles.Remove(name);
+        editorPrefabMetadata.Remove(name);
+        roofPrefabs.Remove(name);
+        roofMapDirty = true;
+        placementIndexDirty = true;
+        placementRevision++;
+        foreach (var key in sharedFootprints.Keys.Where(k =>
+                     string.Equals(k.Item1, name, StringComparison.OrdinalIgnoreCase)).ToArray())
+            sharedFootprints.Remove(key);
     }
 
     private static bool SamePreviewParts(List<SpritePreview>? old, List<SpritePreview> current)
@@ -127,7 +145,7 @@ internal sealed partial class StructureEditorUI
     private void DrawPreviewDiagnostics()
     {
         GUILayout.BeginHorizontal();
-        GUILayout.Label(previewProblems.Count == 0 ? "" :
+        GUILayout.Label(previewProblems.Count == 0 ? (itemPreviewQueue.Count == 0 ? "" : $"Preparing {itemPreviewQueue.Count} item previews…") :
             $"Preview issues: {previewProblems.Count} (magenta outlines for missing art)");
         if (previewProblems.Count > 0)
             showPreviewProblems = GUILayout.Toggle(showPreviewProblems, "Details", GUI.skin.button, GUILayout.Width(65));

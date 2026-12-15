@@ -11,6 +11,12 @@ internal sealed partial class StructureEditorUI
     private int zoneStrokeChanges;
     private bool showZoneColors;
     private int zoneColorRevision = -1;
+    private static Color ZoneTint(string name)
+    {
+        var tint = Color.HSVToRGB(ZonePreview.Hue(name), 0.65f, 1f);
+        tint.a = 0.25f;
+        return tint;
+    }
     private int zoneRevision;
     private StructureFile? zoneColorStructure;
     private readonly Dictionary<(int X, int Y), Color> zoneColors = new();
@@ -34,11 +40,7 @@ internal sealed partial class StructureEditorUI
             zoneColors.Clear();
             zoneViewportValid = false;
             foreach (var pair in ZonePreview.Build(structure))
-            {
-                Color color = Color.HSVToRGB(ZonePreview.Hue(pair.Value), 0.65f, 1f);
-                color.a = 0.25f;
-                zoneColors[pair.Key] = color;
-            }
+                zoneColors[pair.Key] = ZoneTint(pair.Value);
             zoneColorStructure = structure;
             zoneColorRevision = zoneRevision;
         }
@@ -107,14 +109,28 @@ internal sealed partial class StructureEditorUI
             Vector2Int cell = PreviewToWorldCell(center, current.mousePosition);
             EnsureEditorGeometry();
             int changed = 0;
+            bool patch = ReferenceEquals(zoneColorStructure, structure) && zoneColorRevision == zoneRevision;
+            bool clear = string.IsNullOrWhiteSpace(terrainBrushZone);
+            Color tint = patch && !clear ? ZoneTint(terrainBrushZone) : default;
             foreach (var point in zoneStroke.Trace(cell.x, cell.y, begin))
-                if (cellIndex.TryGetValue(new Vector2Int(point.X, point.Y), out var entries))
-                    changed += ZonePainting.Apply(structure!, entries, terrainBrushZone);
+            {
+                if (!cellIndex.TryGetValue(new Vector2Int(point.X, point.Y), out var entries)) continue;
+                int count = ZonePainting.Apply(structure!, entries, terrainBrushZone, historyChanges);
+                changed += count;
+                if (!patch || count == 0) continue;
+                // All terrain layers here now have the same name. A legacy
+                // object may span multiple cells: rebuild from its anchor.
+                if (!ZonePreview.CanPatchPaintedCell(structure!, entries)) { patch = false; continue; }
+                if (clear) zoneColors.Remove(point);
+                else zoneColors[point] = tint;
+            }
             if (changed > 0)
             {
                 brushStroke = true;
                 // Zone names don't change geometry or sprite draw order.
-                MarkStructureDirty(geometryChanged: false);
+                MarkHistoryDirty();
+                zoneRevision++;
+                if (patch) { zoneColorRevision = zoneRevision; zoneViewportValid = false; }
                 zoneStrokeChanges += changed;
             }
             status = zoneStrokeChanges == 0

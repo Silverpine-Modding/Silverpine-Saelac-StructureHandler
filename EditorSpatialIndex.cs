@@ -21,6 +21,22 @@ internal sealed class PreviewSpatialIndex
     private readonly Dictionary<int, PreviewBounds> bounds = new();
     private readonly List<int> oversized = new();
     private readonly HashSet<int> seen = new();
+    internal IComparer<int>? Order { get; set; }
+    internal void Remove(int id)
+    {
+        if (!bounds.TryGetValue(id, out var box)) return;
+        bounds.Remove(id);
+        int left = Chunk(box.Left), right = Chunk(box.Right), bottom = Chunk(box.Bottom), top = Chunk(box.Top);
+        if (((long)right - left + 1) * ((long)top - bottom + 1) > 256)
+        { oversized.Remove(id); return; }
+        for (int x = left; x <= right; x++)
+        for (int y = bottom; y <= top; y++)
+        {
+            var list = chunks[(x, y)];
+            list.Remove(id);
+            if (list.Count == 0) chunks.Remove((x, y));
+        }
+    }
     internal void Clear() { chunks.Clear(); bounds.Clear(); oversized.Clear(); seen.Clear(); }
     private static int Chunk(float value) => (int)Math.Floor(value / ChunkSize);
     internal void Add(int id, PreviewBounds box)
@@ -51,7 +67,7 @@ internal sealed class PreviewSpatialIndex
                 if (chunks.TryGetValue((x, y), out var list)) foreach (int id in list) Include(id);
             foreach (int id in oversized) Include(id);
         }
-        result.Sort(); // IDs are ranks in the globally sorted native draw order.
+        result.Sort(Order); // Incremental updates can change depth without renumbering every command.
     }
 }
 
@@ -69,9 +85,10 @@ internal sealed class EditorCellIndex<T> where T : class
         reverse.Remove(record);
     }
     internal void Set(T record, IEnumerable<(int, int)> occupied)
+        => SetOwned(record, new HashSet<(int, int)>(occupied));
+    internal void SetOwned(T record, HashSet<(int, int)> footprint)
     {
         Remove(record);
-        var footprint = new HashSet<(int, int)>(occupied);
         reverse[record] = footprint;
         foreach (var cell in footprint)
         {

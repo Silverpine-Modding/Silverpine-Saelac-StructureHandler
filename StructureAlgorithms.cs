@@ -35,8 +35,21 @@ internal static class StructureAlgorithms
 
     internal static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 
-    internal static bool IsGridTranslation(float x, float y) =>
-        IsFinite(x) && IsFinite(y) && Math.Abs(x - Math.Round(x)) < 0.0001 &&
+    internal static string FormatCoordinate(float value) =>
+        value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
+    internal static int StepChoice(int index, int count, bool forward)
+    {
+        if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count));
+        // -1 is the native/default sprite, not the last explicit choice.
+        if (index < 0) return forward ? 0 : count - 1;
+        int current = index % count;
+        if (forward) return current == count - 1 ? 0 : current + 1;
+        return current == 0 ? count - 1 : current - 1;
+    }
+
+    internal static bool IsGridTranslation(double x, double y) =>
+        Math.Abs(x - Math.Round(x)) < 0.0001 &&
         Math.Abs(y - Math.Round(y)) < 0.0001;
 
     internal static (int First, int Last) VisibleRows(float scroll, float height, float rowHeight, int count)

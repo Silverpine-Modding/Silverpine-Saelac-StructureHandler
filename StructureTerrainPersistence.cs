@@ -33,10 +33,10 @@ internal static class StructureTerrainPersistence
         return StructurePersistenceLedger.Key(Plugin.PrefabNameOf(item), p.x, p.y, p.z);
     }
 
-    internal static SuppressedSceneOriginals<Scene>.Batch StageOriginals(IEnumerable<GameObject> originals)
+    internal static SuppressedSceneOriginals<Scene>.Batch StageOriginals(Dictionary<GameObject, StructureObject> originals)
     {
         var batch = Suppressed.Begin();
-        foreach (var item in originals.Where(SafeScenery))
+        foreach (var item in originals.Keys.Where(SafeScenery))
         {
             // Only always-resident scene scenery can be undone across saves.
             // A generated tile's original belongs to that world's generation,
@@ -44,7 +44,7 @@ internal static class StructureTerrainPersistence
             string key = Key(item);
             if (Live.TryGetValue(key, out var tracked) && ReferenceEquals(tracked, item)) continue;
             batch.Remember(key, PersistenceZone.IsInsideAnyPersistenceZone(item.transform.GetVector2IntPosition()),
-                item.scene, () => StructureTransfer.CreateObjectRecords(new[] { item }).Single());
+                item.scene, () => originals[item]);
         }
         return batch;
     }
@@ -101,7 +101,7 @@ internal static class StructureTerrainPersistence
         {
             var item = pair.Value;
             if (item == null || !item.activeInHierarchy) continue;
-            var record = StructureTransfer.CreateObjectRecords(new[] { item }).Single();
+            var record = StructureTransfer.CreateObjectRecord(item);
             var marker = item.GetComponent<StructureSupplementalInstance>();
             if (marker == null) throw new InvalidOperationException("Missing supplemental tracking marker for " + record.prefabName);
             current.Add((StructurePersistenceLedger.Key(record), record, item, marker));
@@ -128,8 +128,9 @@ internal static class StructureTerrainPersistence
         {
             string key = StructurePersistenceLedger.Key(record);
             var cell = new Vector2Int(Mathf.RoundToInt(record.x), Mathf.RoundToInt(record.y));
-            foreach (var item in Turfs.GetTurfGameObjects(cell))
-                if (SafeScenery(item) && string.Equals(Key(item), key, StringComparison.OrdinalIgnoreCase)) matches.Add(item);
+            if (Turfs.TryGetTurfGameObjects(cell, out var items))
+                foreach (var item in items)
+                    if (SafeScenery(item) && string.Equals(Key(item), key, StringComparison.OrdinalIgnoreCase)) matches.Add(item);
             if (Live.TryGetValue(key, out var tracked) && SafeScenery(tracked)) matches.Add(tracked);
         }
         return matches;
@@ -139,27 +140,33 @@ internal static class StructureTerrainPersistence
     {
         // Never overwrite an already native-saved object, including prefabs
         // whose mod gained native serialization since this companion was written.
+        var wanted = new List<StructureObject>();
         foreach (var pair in Ledger.Objects.Where(pair => IsLoaded(pair.Value, tile)).ToArray())
         {
             var cell = new Vector2Int(Mathf.RoundToInt(pair.Value.x), Mathf.RoundToInt(pair.Value.y));
-            if (Turfs.GetTurfGameObjects(cell).Any(item => item != null && item.activeInHierarchy &&
+            if (Turfs.TryGetTurfGameObjects(cell, out var items) && items.Any(item => item != null && item.activeInHierarchy &&
                 !NeedsSupplemental(item) && string.Equals(Key(item), pair.Key, StringComparison.OrdinalIgnoreCase)))
                 Ledger.Objects.Remove(pair.Key);
+            else if (!Live.TryGetValue(pair.Key, out var tracked) || tracked == null || !tracked.activeInHierarchy)
+                wanted.Add(pair.Value);
         }
-        var wanted = Ledger.Objects.Where(pair => IsLoaded(pair.Value, tile) &&
-            (!Live.TryGetValue(pair.Key, out var item) || item == null || !item.activeInHierarchy))
-            .Select(pair => pair.Value).ToArray();
         var cleared = Ledger.Cleared.Values.Where(item => IsLoaded(item, tile)).ToArray();
-        if (wanted.Length == 0 && cleared.Length == 0) return;
+        if (wanted.Count == 0 && cleared.Length == 0) return;
 
         // A missing mod/prefab must fail before we remove any existing scenery.
-        StructureTransfer.ValidateImportFiles(new[] { new StructureFile { objects = wanted.ToList() } });
+        if (wanted.Count != 0)
+            StructureTransfer.ValidateImportFiles(new[] { new StructureFile { objects = wanted } });
         var originals = FindSceneMatches(cleared.Concat(wanted));
         // Repeated midnight/load notifications must not reset live imported objects.
         originals.RemoveWhere(item => Live.TryGetValue(Key(item), out var tracked) && ReferenceEquals(item, tracked));
-        var backup = StructureTransfer.CreateObjectRecords(originals);
+        // A saved clearance is not proof that scenery came back. Don't
+        // drain the game's start queue or refresh unchanged terrain.
+        if (wanted.Count == 0 && originals.Count == 0) return;
+        var snapshots = originals.ToDictionary(item => item, StructureTransfer.CreateObjectRecord);
+        var backup = snapshots.Values.ToList();
         StructureTransfer.ValidateImportFiles(new[] { new StructureFile { objects = backup } });
-        var suppressed = StageOriginals(originals);
+        var suppressed = StageOriginals(snapshots);
+        var restoreAppearances = StructureSaveState.CaptureAppearanceRollback();
         var created = new List<GameObject>();
         changingSceneState = true;
         try
@@ -174,12 +181,16 @@ internal static class StructureTerrainPersistence
                 suppressed.Commit();
             }, () =>
             {
-                StructureTransfer.DiscardCreatedObjects(created);
-                StructureTransfer.RemoveGameObjects(originals.Where(item => item != null && item.activeInHierarchy));
                 var restored = new List<GameObject>();
-                StructureTransfer.InstantiateObjectRecords(backup, restored);
-                StructureTransfer.RegisterRestoredObjects(restored);
-                ObjectPool.CallStarts();
+                try
+                {
+                    StructureTransfer.DiscardCreatedObjects(created);
+                    StructureTransfer.RemoveGameObjects(originals.Where(item => item != null && item.activeInHierarchy));
+                    StructureTransfer.InstantiateObjectRecords(backup, restored);
+                    StructureTransfer.RegisterRestoredObjects(restored);
+                    ObjectPool.CallStarts();
+                }
+                finally { restoreAppearances(restored); }
             }, "saved supplemental terrain");
         }
         catch (ImportRecoveryException) { suppressed.Commit(); throw; }
@@ -188,8 +199,8 @@ internal static class StructureTerrainPersistence
             changingSceneState = false;
             // Supplemental ground can replace tiles after native Start has
             // already built the neighboring edges. Cover restoration/rollback.
-            StructureTransfer.RequestTileVisualRefresh(wanted.Concat(cleared).Concat(backup)
-                .SelectMany(StructureEditorUI.GetObjectCells));
+            StructureTransfer.RequestTileVisualRefresh(wanted.Concat(backup)
+                .SelectMany(StructurePlacementPolicy.Cells).Select(c => new Vector2Int(c.X, c.Y)));
         }
     }
 
@@ -204,14 +215,15 @@ internal static class StructureTerrainPersistence
         finally { changingSceneState = false; }
     }
 
-    internal static void ClearTile(Vector2Int tile)
+    internal static void ClearTiles(HashSet<Vector2Int> tiles)
     {
-        bool Belongs(StructureObject item) => Plugin.GetWorldTile(new Vector2(item.x, item.y)) == tile;
+        bool Belongs(StructureObject item) => tiles.Contains(Plugin.GetWorldTile(new Vector2(item.x, item.y)));
         var discarded = Live.Where(pair => Ledger.Objects.TryGetValue(pair.Key, out var record) && Belongs(record))
             .Select(pair => pair.Value).ToArray();
         // Called only when the native regeneration-clear operation really ran.
         Suppressed.ClearTile(Belongs);
         Ledger.ClearWhere(Belongs);
+        if (discarded.Length == 0 && Live.Count == 0) return;
         changingSceneState = true;
         try { StructureTransfer.RemoveGameObjects(discarded); }
         finally { changingSceneState = false; }

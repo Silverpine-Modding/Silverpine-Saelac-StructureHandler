@@ -13,11 +13,16 @@ internal readonly struct PreviewSortKey : IComparable<PreviewSortKey>
     { Layer = layer; Order = order; Queue = queue; Z = z; Sequence = sequence; }
     public int CompareTo(PreviewSortKey other)
     {
+        int result = CompareDepth(other);
+        return result != 0 ? result : Sequence.CompareTo(other.Sequence);
+    }
+    internal int CompareDepth(PreviewSortKey other)
+    {
         int result = Layer.CompareTo(other.Layer);
         if (result == 0) result = Order.CompareTo(other.Order);
         if (result == 0) result = Queue.CompareTo(other.Queue);
         if (result == 0) result = other.Z.CompareTo(Z);
-        return result != 0 ? result : Sequence.CompareTo(other.Sequence);
+        return result;
     }
     internal static int YOrder(float y, int offset, int rotationOffset) =>
         (int)Math.Round(-y * 10f, MidpointRounding.ToEven) + offset + rotationOffset;

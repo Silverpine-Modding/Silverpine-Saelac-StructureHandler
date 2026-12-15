@@ -27,7 +27,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "renegadex.silverpine.customstructures";
     public const string PluginName = "Structure Handler";
-    public const string PluginVersion = "1.2.40";
+    public const string PluginVersion = "1.2.45";
     public const int EditorApiVersion = 2;
 
     internal static ManualLogSource Log = null!;
@@ -200,6 +200,7 @@ public sealed class Plugin : BaseUnityPlugin
         KitsuneInscription.Install();
         Harmony.CreateAndPatchAll(typeof(StructureReleasedPoolSavePatch), PluginGuid + ".released-pool-save");
         Harmony.CreateAndPatchAll(typeof(StructurePrepareNativeSavePatch), PluginGuid + ".prepare-native-save");
+        Harmony.CreateAndPatchAll(typeof(StructureUnsafeSavePatch), PluginGuid + ".unsafe-save");
         Harmony.CreateAndPatchAll(typeof(StructureRestoredGroundPatch), PluginGuid + ".restored-ground");
         Harmony.CreateAndPatchAll(typeof(StructureTileEnteredPatch), PluginGuid + ".tile-entered");
         Harmony.CreateAndPatchAll(typeof(StructureTileUnloadPatch), PluginGuid + ".tile-unload");
@@ -222,16 +223,6 @@ public sealed class Plugin : BaseUnityPlugin
         // not this short-lived component. Do not unregister them here.
         PrefabFallbackCache.Clear();
         prefabFallbacksIndexed = false;
-    }
-
-    internal static void ProtectImportedPositions(
-        IEnumerable<Vector2Int> positions)
-    {
-        foreach (Vector2Int position in positions)
-        {
-            ProtectedWorldTiles.Add(GetWorldTile(position));
-        }
-
     }
 
     internal static bool TryGetPlayerWorldTile(out Vector2Int worldTile)
@@ -280,26 +271,27 @@ public sealed class Plugin : BaseUnityPlugin
         return new Vector2Int(tile.X, tile.Y);
     }
 
-    internal void SelectWorldTile(
+    internal static void SelectWorldTile(
         string cornerName,
         Action<Vector2Int> selected)
     {
         UpperNotificationUI.Instance.OneOff(
             $"Click a world tile for the export {cornerName}. Press Escape to cancel.");
         Player.Instance.StartCoroutine(
-            SelectWorldTileCoroutine(cornerName, selected));
+            SelectWorldTileCoroutine(cornerName, selected, StructureSaveState.SaveEpoch));
     }
 
     private static IEnumerator SelectWorldTileCoroutine(
         string cornerName,
-        Action<Vector2Int> selected)
+        Action<Vector2Int> selected,
+        int epoch)
     {
         // Let the dialog finish consuming its own click.
         yield return null;
         yield return null;
         yield return null;
 
-        while (true)
+        while (epoch == StructureSaveState.SaveEpoch && !SerializationManager.loadingSave)
         {
             if (Input.GetKeyDown(KeyCode.Escape))
             {

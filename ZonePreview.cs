@@ -5,6 +5,15 @@ namespace StructureHandler;
 
 internal static class ZonePreview
 {
+    internal static bool CanPatchPaintedCell(StructureFile file, List<Tuple<bool, int>> entries)
+    {
+        foreach (var entry in entries)
+            if (entry.Item1 != StructurePlacementPolicy.IsTerrainRecordName(entry.Item1
+                ? file.supportingTerrain[entry.Item2].prefabName : file.objects[entry.Item2].prefabName))
+                return false;
+        return true;
+    }
+
     internal static Dictionary<(int X, int Y), string> Build(StructureFile file)
     {
         var result = new Dictionary<(int, int), string>();

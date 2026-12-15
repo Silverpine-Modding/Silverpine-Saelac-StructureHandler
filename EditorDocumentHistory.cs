@@ -74,7 +74,7 @@ internal static class EditorDocumentCopy
         return cached;
     }
     internal static StructureFile Clone(StructureFile file) => (StructureFile)Copy(file)!;
-    private static object? Copy(object? value)
+    internal static object? Copy(object? value)
     {
         if (value == null || value is string || value.GetType().IsValueType) return value;
         if (value is System.Collections.IList list)
@@ -115,6 +115,16 @@ internal static class EditorDocumentCopy
 
 internal sealed class EditorDocumentHistory
 {
+    // Frozen records are never returned as editable data. Each version holds
+    // its order and only pays for new/changed records; removals and branching
+    // release the corresponding budget when the last reference goes away.
+    private sealed class Shared
+    {
+        internal int References;
+        internal long Size;
+    }
+    private readonly Dictionary<object, Shared> retained = new();
+    private Dictionary<object, object> previous = new(), next = new();
     private readonly List<(StructureFile File, long Bytes)> entries = new();
     private int cursor = -1;
     private long bytes;
@@ -122,17 +132,81 @@ internal sealed class EditorDocumentHistory
     internal bool CanUndo => cursor > 0;
     internal bool CanRedo => cursor >= 0 && cursor + 1 < entries.Count;
     internal void Reset(StructureFile? file)
-    { entries.Clear(); cursor = -1; bytes = 0; if (file != null) Record(file); }
-    internal void Record(StructureFile file)
     {
-        if (EditorDocumentCopy.Equal(file, Current)) return;
-        for (int i = entries.Count - 1; i > cursor; i--) { bytes -= entries[i].Bytes; entries.RemoveAt(i); }
-        var copy = EditorDocumentCopy.Clone(file);
-        long size = EditorDocumentCopy.Size(copy);
+        entries.Clear(); retained.Clear(); previous.Clear(); next.Clear();
+        cursor = -1; bytes = 0;
+        if (file != null) Record(file);
+    }
+
+    private List<T> Freeze<T>(List<T> source, List<T>? prior, HashSet<object>? changes) where T : class
+    {
+        if (source == null) return null!;
+        var result = new List<T>(source.Count);
+        for (int i = 0; i < source.Count; i++)
+        {
+            var live = source[i];
+            if (live == null) { result.Add(null!); continue; }
+            bool known = previous.TryGetValue(live, out object? old);
+            if (!known && prior != null && i < prior.Count) old = prior[i];
+            var frozen = old is T existing &&
+                ((known && changes != null && !changes.Contains(live)) || EditorDocumentCopy.Equal(live, existing))
+                ? existing : (T)EditorDocumentCopy.Copy(live)!;
+            next[live] = frozen;
+            result.Add(frozen);
+        }
+        return result;
+    }
+
+    private void Account(StructureFile file, int delta)
+    {
+        void Visit<T>(List<T> list) where T : class
+        {
+            if (list == null) return;
+            foreach (var item in list)
+            {
+                if (item == null) continue;
+                if (!retained.TryGetValue(item, out var entry))
+                {
+                    entry = new Shared { Size = EditorDocumentCopy.Size(item) + 64 };
+                    retained.Add(item, entry);
+                    bytes += entry.Size;
+                }
+                entry.References += delta;
+                if (entry.References == 0) { bytes -= entry.Size; retained.Remove(item); }
+            }
+        }
+        Visit(file.objects); Visit(file.supportingTerrain); Visit(file.planningTiles); Visit(file.occupiedPositions);
+    }
+
+    private void Drop(int index)
+    {
+        var entry = entries[index];
+        Account(entry.File, -1);
+        bytes -= entry.Bytes;
+        entries.RemoveAt(index);
+    }
+
+    internal void Record(StructureFile file, HashSet<object>? changes = null)
+    {
+        var old = Current;
+        next.Clear();
+        var copy = file.WithSaveHeader(file.name, Freeze(file.occupiedPositions, old?.occupiedPositions, changes));
+        copy.objects = Freeze(file.objects, old?.objects, changes);
+        copy.supportingTerrain = Freeze(file.supportingTerrain, old?.supportingTerrain, changes);
+        copy.planningTiles = Freeze(file.planningTiles, old?.planningTiles, changes);
+        (previous, next) = (next, previous);
+        next.Clear();
+        if (EditorDocumentCopy.Equal(copy, old)) return;
+        for (int i = entries.Count - 1; i > cursor; i--) Drop(i);
+        long size = 256 + 8L * ((copy.objects?.Count ?? 0) + (copy.supportingTerrain?.Count ?? 0) +
+            (copy.planningTiles?.Count ?? 0) + (copy.occupiedPositions?.Count ?? 0)) +
+            EditorDocumentCopy.Size(copy.name) + EditorDocumentCopy.Size(copy.exportedUtc) +
+            EditorDocumentCopy.Size(copy.gameVersion) + EditorDocumentCopy.Size(copy.serializedObjectsBase64);
+        Account(copy, 1);
         entries.Add((copy, size)); bytes += size; cursor = entries.Count - 1;
         while (entries.Count > 1 && (entries.Count > 32 || bytes > 32 * 1024 * 1024))
-        { bytes -= entries[0].Bytes; entries.RemoveAt(0); cursor--; }
+        { Drop(0); cursor--; }
     }
-    internal StructureFile? Undo() => CanUndo ? entries[--cursor].File : null;
-    internal StructureFile? Redo() => CanRedo ? entries[++cursor].File : null;
+    internal StructureFile? Undo() { previous.Clear(); return CanUndo ? entries[--cursor].File : null; }
+    internal StructureFile? Redo() { previous.Clear(); return CanRedo ? entries[++cursor].File : null; }
 }

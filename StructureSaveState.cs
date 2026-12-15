@@ -13,7 +13,7 @@ internal static class StructureSaveState
 {
     private static IDisposable? registration;
     private static bool restored;
-    private static bool scheduled;
+    private static ActionQueue? scheduledOn;
     private static bool processing;
     private static int loadEpoch;
     private static PendingTileImport? waitingForDialog;
@@ -23,7 +23,17 @@ internal static class StructureSaveState
     internal static bool Unloading;
     internal static bool Mutating;
     internal static bool RecoveryRequired { get; private set; }
-    internal static void MarkIncompleteRollback() => RecoveryRequired = true;
+    private static SaveUI? blockedSaveUI;
+    internal static void MarkIncompleteRollback()
+    {
+        RecoveryRequired = true;
+        var ui = SaveUI.Instance;
+        if (ui == null || blockedSaveUI == ui) return;
+        blockedSaveUI = ui;
+        // SetSaveBlock also disables loading, which is the recovery action.
+        try { ui.StartLoadOnlyMode(); }
+        catch (Exception e) { Plugin.Log.LogError("Could not update save controls: " + e); }
+    }
     internal static string? EditBlockReason => RecoveryRequired ? ImportRecoveryException.RecoveryMessage :
         migrationFailure != null ? "Structure Handler could not read this save's data. Restore a good save or companion before making structure changes." : null;
     internal static string LegacySavePath = "";
@@ -53,14 +63,21 @@ internal static class StructureSaveState
     private static void Reset()
     {
         loadEpoch++;
+        RecoveryRequired = false;
+        if (blockedSaveUI != null)
+        {
+            try { blockedSaveUI.StopLoadOnlyMode(); }
+            catch (Exception e) { Plugin.Log.LogWarning("Could not refresh old save controls: " + e.Message); }
+        }
+        blockedSaveUI = null;
+        StructureTransfer.ResetExportBounds();
         BoundaryVisit.Enter();
         waitingForDialog = null;
-        RecoveryRequired = false;
         MarketCrates.Reset();
         TerrainRepair.Reset();
         GrassZoneRepair.Restore(null);
         StructureTerrainPersistence.Reset();
-        foreach (var state in UnityEngine.Object.FindObjectsOfType<StructureInstanceState>(true))
+        foreach (var state in StructureInstanceState.ActiveSnapshot(includeInactive: true))
             state.ReleasePooledState();
         Plugin.ProtectedWorldTiles.Clear();
         Plugin.BuildableWorldTiles.Clear();
@@ -71,7 +88,7 @@ internal static class StructureSaveState
         restored = false;
         migrationFailure = null;
         LegacySavePath = "";
-        scheduled = false;
+        scheduledOn = null;
     }
     internal static string Capture()
     {
@@ -123,19 +140,42 @@ internal static class StructureSaveState
         restored = true;
     }
 
+    // Supplemental restoration also calls TrackAppearance, which can replace
+    // or remove keys before a later native component fails. Keep the original
+    // record identities so untouched live objects still own their overrides.
+    internal static Action<IEnumerable<GameObject>> CaptureAppearanceRollback()
+    {
+        var before = new Dictionary<string, StructureAppearance>(Appearances, Appearances.Comparer);
+        return restoredObjects =>
+        {
+            Appearances = before;
+            foreach (var instance in restoredObjects)
+            {
+                if (instance == null) continue;
+                var state = instance.GetComponent<StructureInstanceState>();
+                if (state != null && state.Data != null) RebindAppearance(state);
+            }
+        };
+    }
+
+    private static void RebindAppearance(StructureInstanceState state)
+    {
+        var p = state.transform.position;
+        if (Appearances.TryGetValue(AppearanceKey(state.Data!.prefabName, p.x, p.y, p.z), out var data))
+        { state.Data = data; state.Apply(); }
+        else state.ReleasePooledState();
+    }
+
     internal static void RestoreAfterRollback(string json)
     {
         Restore(json);
         // Restore deserializes NEW records. Rebind existing components as well
         // as those just recreated, so later destruction/movement updates the
         // right record, and live crates use the restored price-board instance.
-        foreach (var state in UnityEngine.Object.FindObjectsOfType<StructureInstanceState>())
+        foreach (var state in StructureInstanceState.ActiveSnapshot())
         {
             if (state.Data == null) continue;
-            var p = state.transform.position;
-            if (Appearances.TryGetValue(AppearanceKey(state.Data.prefabName, p.x, p.y, p.z), out var data))
-            { state.Data = data; state.Apply(); }
-            else state.ReleasePooledState();
+            RebindAppearance(state);
         }
         MarketCrates.Reconcile();
     }
@@ -145,6 +185,15 @@ internal static class StructureSaveState
 
     private static void OnLoaded()
     {
+        // The framework can reject a whole companion, or reject this payload
+        // before calling Restore (newer version, failed migration or reset).
+        if (!restored && migrationFailure == null && CompanionUnavailable())
+            migrationFailure = new InvalidDataException("The Structure Handler companion could not be restored.");
+        if (migrationFailure != null)
+        {
+            UpperNotificationUI.Instance?.OneOff(EditBlockReason);
+            return;
+        }
         MarketCrates.Reconcile();
         if (!restored && ModSaveData.Warnings.Count == 0 &&
             !string.IsNullOrWhiteSpace(LegacySavePath))
@@ -173,6 +222,21 @@ internal static class StructureSaveState
         }
         ScheduleLoadedTile();
     }
+    private static bool CompanionUnavailable()
+    {
+        // Current ModdingTools exposes warnings, but no public per-owner health API.
+        // Look up the exact registration, never block a save for another mod's warning.
+        var warnings = ModSaveData.Warnings;
+        if (warnings.Count == 0) return false;
+        if (typeof(ModSaveData).GetField("protectCompanion", System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Static)?.GetValue(null) is true) return true;
+        if (typeof(ModSaveData).GetField("failed", System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Static)?.GetValue(null) is ISet<string> failed &&
+            failed.Contains(Plugin.PluginGuid + ".world")) return true;
+        return warnings.Any(w => w.StartsWith("Mod save data could not be read", StringComparison.Ordinal) ||
+            w.StartsWith(Plugin.PluginGuid + ": save restore/", StringComparison.OrdinalIgnoreCase) ||
+            w.StartsWith(Plugin.PluginGuid + ": save reset failed", StringComparison.OrdinalIgnoreCase));
+    }
     internal static bool TryCurrentTile(out Vector2Int tile)
     {
         tile = default;
@@ -186,17 +250,22 @@ internal static class StructureSaveState
         waitingForDialog = null;
         ScheduleLoadedTile();
     }
+    internal static void RetryQueue() => OnTileEntered();
     internal static void ScheduleLoadedTile()
     {
-        if (scheduled || ActionQueue.Instance == null) return;
-        scheduled = true;
+        // The coroutine belongs to the scene's ActionQueue. If that host
+        // disappears, the replacement must be able to schedule its own pass.
+        var queue = ActionQueue.Instance;
+        if (queue == null || ReferenceEquals(scheduledOn, queue)) return;
         int epoch = loadEpoch;
-        ActionQueue.Instance.DoAfterXFrames(2, () =>
+        queue.DoAfterXFrames(2, () =>
         {
-            if (epoch != loadEpoch) return;
-            scheduled = false;
+            if (epoch != loadEpoch || !ReferenceEquals(scheduledOn, queue)) return;
+            scheduledOn = null;
+            if (queue == null || queue != ActionQueue.Instance) return;
             ProcessLoadedTile();
         });
+        scheduledOn = queue;
     }
     internal static void ProcessLoadedTile()
     {
@@ -206,6 +275,7 @@ internal static class StructureSaveState
         {
             StructureTerrainPersistence.RestoreLoaded(tile);
             GrassZoneRepair.OnTileReady(tile);
+            var scene = new StructureTransfer.ImportScene();
             foreach (var pending in Pending.Where(p => p.x == tile.x && p.y == tile.y).ToArray())
             {
                 if (pending.boundaryTail?.Count > 0)
@@ -226,7 +296,7 @@ internal static class StructureSaveState
                     UpperNotificationUI.Instance?.OneOff("A queued structure could not be imported. Its place in the queue was kept; see the log.");
                     break;
                 }
-                try { StructureTransfer.ApplyLoadedImport(pending.structure); }
+                try { StructureTransfer.ApplyLoadedImport(pending.structure, scene); }
                 catch (InvalidDataException exception)
                 {
                     // Invalid destination data or a completed rollback. Keep
@@ -258,7 +328,7 @@ internal static class StructureSaveState
 
     private static void PromptBoundaryChoice(PendingTileImport pending, Vector2Int tile)
     {
-        if (BoundaryVisit.Deferred) return;
+        if (BoundaryVisit.Deferred || EditBlockReason != null) return;
         var dialog = DialogBox.Instance;
         int epoch = loadEpoch, visit = BoundaryVisit.Id;
         if (dialog == null || dialog.isOpen)
@@ -280,9 +350,11 @@ internal static class StructureSaveState
         waitingForDialog = pending;
         void Choose(bool combine)
         {
-            if (epoch != loadEpoch || visit != BoundaryVisit.Id || BoundaryVisit.Deferred) return;
-            if (waitingForDialog == pending) waitingForDialog = null;
-            if (SerializationManager.loadingSave || !TryCurrentTile(out var current) || current != tile) return;
+            if (epoch != loadEpoch || visit != BoundaryVisit.Id || BoundaryVisit.Deferred || waitingForDialog != pending) return;
+            waitingForDialog = null;
+            if (EditBlockReason != null || SerializationManager.loadingSave ||
+                !TryCurrentTile(out var current) || current != tile ||
+                Pending.FirstOrDefault(p => p.x == tile.x && p.y == tile.y) != pending) return;
             try
             {
                 if (StructurePlans.ResolveBoundary(Pending, pending, combine,
@@ -302,17 +374,20 @@ internal static class StructureSaveState
                 BoundaryVisit.Defer(visit);
             }));
     }
-    internal static void TileCleared(Vector2Int tile)
+    internal static void TilesCleared(HashSet<Vector2Int> tiles)
     {
-        GrassZoneRepair.ForgetRegeneratedTile(tile);
-        ImportedCells.ClearWorldTile(tile.x, tile.y);
-        StructureTerrainPersistence.ClearTile(tile);
-        ResourceRegeneration.RemoveMarkersForWorldTile(tile);
-        Pending.RemoveAll(p => p.x == tile.x && p.y == tile.y);
-        foreach (string key in Appearances.Where(pair => Plugin.GetWorldTile(
-                     new Vector2(pair.Value.x, pair.Value.y)) == tile)
+        foreach (var tile in tiles)
+        {
+            GrassZoneRepair.ForgetRegeneratedTile(tile);
+            ImportedCells.ClearWorldTile(tile.x, tile.y);
+        }
+        ResourceRegeneration.RemoveMarkersForWorldTiles(tiles);
+        Pending.RemoveAll(p => tiles.Contains(new Vector2Int(p.x, p.y)));
+        foreach (string key in Appearances.Where(pair => tiles.Contains(Plugin.GetWorldTile(
+                     new Vector2(pair.Value.x, pair.Value.y))))
                      .Select(pair => pair.Key).ToArray())
             Appearances.Remove(key);
+        StructureTerrainPersistence.ClearTiles(tiles);
     }
     internal static void RemoveAppearances(HashSet<Vector2Int> cells)
     {
@@ -357,16 +432,22 @@ internal static class StructureSaveState
     }
     internal static void PrepareNativeSave()
     {
+        if (RecoveryRequired) throw new InvalidOperationException(ImportRecoveryException.RecoveryMessage);
         if (SerializationManager.loadingSave || Appearances.Count == 0) return;
         RefreshAppearancePositions();
         // Migrate old redundant overrides BEFORE the native binary is written.
         // Unloaded/missing objects keep their records until they can be visited.
-        RestoreAppearances();
+        RestoreAppearances(trackedOnly: true);
     }
-    private static void RestoreAppearances()
+    private static void RestoreAppearances(bool trackedOnly = false)
     {
         if (Appearances.Count == 0) return;
-        foreach (var instance in StructureTransfer.GetActiveSerializableObjects())
+        // The load/entry pass discovers untracked instances. During a save
+        // only revisit active overrides; never scan every behaviour again.
+        IEnumerable<GameObject> targets = trackedOnly
+            ? StructureInstanceState.ActiveSnapshot().Where(s => s.Data != null).Select(s => s.gameObject)
+            : StructureTransfer.GetActiveSerializableObjects();
+        foreach (var instance in targets)
         {
             var position = instance.transform.position;
             string key = AppearanceKey(Plugin.PrefabNameOf(instance), position.x, position.y, position.z);
@@ -383,7 +464,7 @@ internal static class StructureSaveState
     {
         if (Appearances.Count == 0) return;
         var moves = new List<(StructureAppearance, float, float, float)>();
-        foreach (var state in UnityEngine.Object.FindObjectsOfType<StructureInstanceState>())
+        foreach (var state in StructureInstanceState.ActiveSnapshot())
         {
             var data = state.Data;
             if (data == null) continue;
@@ -401,6 +482,13 @@ internal static class StructureSaveState
 
 internal sealed class StructureInstanceState : MonoBehaviour
 {
+    private static readonly HashSet<StructureInstanceState> tracked = new();
+    private void Awake() => tracked.Add(this);
+    internal static StructureInstanceState[] ActiveSnapshot(bool includeInactive = false)
+    {
+        tracked.RemoveWhere(s => s == null);
+        return tracked.Where(s => includeInactive || s.gameObject.activeInHierarchy).ToArray();
+    }
     internal StructureAppearance? Data;
     private NPCInteractionRangeExtender? addedExtender;
     private readonly TemporarySpriteOverride<SpriteRenderer,Sprite> paint =
@@ -409,6 +497,7 @@ internal sealed class StructureInstanceState : MonoBehaviour
     private void Start() => Apply();
     private void OnDestroy()
     {
+        tracked.Remove(this);
         if (Data != null) StructureSaveState.Forget(Data);
     }
     internal void Apply()

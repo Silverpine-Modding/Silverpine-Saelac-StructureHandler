@@ -38,10 +38,10 @@ internal static class ResourceRegeneration
             Markers[Key(marker)] = marker;
         }
     }
-    internal static void RemoveMarkersForWorldTile(Vector2Int tile)
+    internal static void RemoveMarkersForWorldTiles(HashSet<Vector2Int> tiles)
     {
-        foreach (string key in Markers.Where(pair => Plugin.GetWorldTile(
-                     new Vector2(pair.Value.x, pair.Value.y)) == tile)
+        foreach (string key in Markers.Where(pair => tiles.Contains(Plugin.GetWorldTile(
+                     new Vector2(pair.Value.x, pair.Value.y))))
                      .Select(pair => pair.Key).ToArray())
             Markers.Remove(key);
     }
@@ -53,15 +53,11 @@ internal static class ResourceRegeneration
             Plugin.GetWorldTile(new Vector2(marker.x, marker.y)) == tile).ToArray();
         if (due.Length == 0) return;
         var scene = StructureTransfer.GetActiveSerializableObjects();
-        var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var occupied = new HashSet<Vector2Int>();
         foreach (GameObject item in scene)
         {
-            if (TryCreateMarker(item, out var marker))
-            {
-                live.Add(Key(marker));
-                occupied.Add(Cell(marker));
-            }
+            if (IsRenewable(item))
+                occupied.Add(item.transform.GetVector2IntPosition());
             else if (!StructureTransfer.IsTerrainObject(item) &&
                     (item.GetComponentInChildren<Deconstructable>(true) != null ||
                      item.GetComponentInChildren<ConstructionSite>(true) != null ||
@@ -83,15 +79,18 @@ internal static class ResourceRegeneration
                     occupied.Add(position + new Vector2Int(offset.x, offset.y));
             }
         }
+        bool spawnedAny = false;
         foreach (var marker in due)
         {
-            if (live.Contains(Key(marker)) || occupied.Contains(Cell(marker)))
+            if (occupied.Contains(Cell(marker)))
             {
                 marker.lastCheckedDay = day;
                 continue;
             }
             var prefab = Plugin.ResolvePrefab(marker.prefabName);
-            if (prefab == null) continue;
+            // A missing/replaced mod prefab must not turn a saved herb or
+            // ore marker into a spawner for an unrelated world object.
+            if (prefab == null || !IsRenewable(prefab) || WorldPrefabPolicy.ProtectedFromRemoval(prefab)) continue;
             GameObject? spawned = null;
             try
             {
@@ -103,6 +102,7 @@ internal static class ResourceRegeneration
                 if (!spawned.activeInHierarchy)
                     throw new InvalidOperationException("Resource prefab did not activate: " + marker.prefabName);
                 StructureTransfer.RegisterRestoredObjects(new[] { spawned });
+                spawnedAny = true;
                 occupied.Add(Cell(marker));
                 marker.lastCheckedDay = day;
             }
@@ -112,15 +112,18 @@ internal static class ResourceRegeneration
                 Plugin.Log.LogError("Could not restore imported resource: " + exception);
             }
         }
-        ObjectPool.CallStarts();
+        if (spawnedAny) ObjectPool.CallStarts();
+    }
+    private static bool IsRenewable(GameObject item)
+    {
+        var node = item.GetComponentInChildren<ResourceNode>(true);
+        return node != null && node.resourceNodeType is ResourceNodeType.Herb or ResourceNodeType.Ore;
     }
     private static bool TryCreateMarker(GameObject gameObject, out RegeneratingResourceMarker marker)
     {
         marker = null!;
         if (gameObject == null || !gameObject.activeInHierarchy) return false;
-        var node = gameObject.GetComponentInChildren<ResourceNode>(true);
-        if (node == null || (node.resourceNodeType != ResourceNodeType.Herb &&
-                             node.resourceNodeType != ResourceNodeType.Ore)) return false;
+        if (!IsRenewable(gameObject)) return false;
         var position = gameObject.transform.position;
         marker = new RegeneratingResourceMarker
         {

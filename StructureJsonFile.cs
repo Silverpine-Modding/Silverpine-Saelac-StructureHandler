@@ -13,8 +13,16 @@ internal sealed class StructureFileChangedException(string revision) : IOExcepti
 internal static class StructureJsonFile
 {
     // A digest is never empty. Distinguish "expected absent" from null
-    // (the existing export API, which does not track an open document).
+    // (no expected revision provided).
     internal const string Missing = "";
+
+    internal static string Revision(string path)
+    {
+        using var stream = OpenExisting(path);
+        if (stream == null) return Missing;
+        using var hash = SHA256.Create();
+        return Convert.ToBase64String(hash.ComputeHash(stream));
+    }
 
     internal static string Read(string path, out string revision)
     {

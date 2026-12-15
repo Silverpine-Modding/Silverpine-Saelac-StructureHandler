@@ -1,14 +1,16 @@
-# Structure Handler 1.2.40
+# Structure Handler 1.2.45
 
 Created by **Saelac and ChatGPT**.
 
-This update makes the native public approach side editable on doors.
+This update reduces work while painting, transferring structures and processing
+midnight regeneration. It also prevents stale dungeon settings from carrying
+over to a new dungeon at the same coordinates.
 
 ## Requirements and installation
 
 - Silverpine 1.7.3 and BepInEx 5.
 - **[ModdingTools 1.12.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases)** must be installed separately. This requirement is enforced by the plugin.
-- Close the game. Extract `StructureHandler-1.2.40.zip` into
+- Close the game. Extract `StructureHandler-1.2.45.zip` into
   `BepInEx/plugins/StructureHandler/`, replacing the previous DLL, or replace
   that DLL with the standalone download. Do not keep a second copy elsewhere
   under `BepInEx/plugins`.
@@ -16,7 +18,69 @@ This update makes the native public approach side editable on doors.
   `.sav.moddingtools` companion alongside its `.sav` file when copying or
   restoring saves. This download does not contain or update ModdingTools.
 
-## New in 1.2.40
+## New in 1.2.45
+
+- Update zone colors locally and erase planning marks in batches. Undo still
+  restores the whole stroke, including layered floors and bath water.
+- Recheck placement, collision and roof metadata when a missing prefab preview
+  recovers. Avoid unnecessary rotation math for unrotated sprites.
+- Share footprint calculations between the editor and exporter, skip redundant
+  terrain scans, and check live positions before acting on turf registrations.
+- Clean up successfully regenerated tiles together at midnight. Remove stale
+  permissions and queued imports when Silverpine removes a temporary dungeon,
+  not when a player simply leaves it.
+- Check that a resource marker still resolves to an eligible herb or ore
+  before respawning it. Structure and save file formats are unchanged.
+
+## Changes in 1.2.44
+
+- Keep brush paths continuous across layout passes and erase each drag
+  segment in one pass, respecting the selected layer.
+- Retry missing item previews after a refresh. Avoid redrawing the map for
+  text-only edits and keep preview work local for sprite and Z changes.
+- Reuse one snapshot per original object during import. Calculate review
+  bounds in one pass and limit terrain repair checks to duplicate candidates.
+- Clear import history by world tile and skip unnecessary scenery refreshes.
+  If restoration fails, roll back partial appearance overrides too.
+- Let a new scene schedule its own queue work and reject stale boundary
+  choices. This version does not change the structure or save file format.
+
+## Changes in 1.2.43
+
+- Review destination tiles, coordinate ranges, counts, missing prefabs and
+  pairwise overlaps. Retry or cancel queued sections without editing save data.
+- Keep Load available but prevent saving or deleting saves after an incomplete
+  rollback. Block world edits when Structure Handler data was rejected.
+- Recover unsaved editor work, paint continuous strokes and erase by layer.
+- Share unchanged undo records, update individual preview entries and build
+  large previews in stages. Saving still checks the full document.
+- Reuse one scene index per import batch, refresh tracked appearances at save
+  time and check for duplicate grass before running detailed diagnostics.
+
+## Changes in 1.2.42
+
+- Coordinate fields retain fractional offsets. Move targets refresh after a
+  nudge, and grid moves shift objects and terrain by the same exact tile count.
+- Repainting named terrain with an empty zone clears its old saved name.
+  Previous and Next now start at opposite ends of the sprite list from Default.
+- The editor handles missing component lists, rejects broken component entries
+  before opening the file, and lets you retry or delete an unreadable item.
+- Export bounds and unfinished coordinate selections no longer cross saves.
+  A pending export cannot overwrite a file changed since the prompt appeared.
+- Conflict prompts identify the two files by filename. Manual imports stop
+  before changing the world if an older, unresolved local import covers the
+  same cells. Resolve that queued import first, then retry.
+
+## Changes in 1.2.41
+
+- **Move entire structure** moves objects and supporting terrain, not planning
+  marks. Marks no longer force an integer displacement or reject a move near
+  a coordinate limit. The usual placement rules still apply to the building.
+- The two-release cleanup for old grass zone names is now inactive as scheduled.
+  The permanent fix that prevents grass from carrying a zone name to a new
+  coordinate remains active.
+
+## Changes in 1.2.40
 
 - Select a door in the Objects tab to edit its public approach side. Each
   choice names the tile relative to the door: north/up (+Y), south/down (−Y),

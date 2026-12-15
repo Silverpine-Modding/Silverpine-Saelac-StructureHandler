@@ -40,7 +40,7 @@ internal sealed partial class StructureEditorUI
             int next = GUILayout.SelectionGrid(current, DoorLabels, 2);
             if (next < 0 || next == current) return;
             DoorAccessData.Set(item, source, DoorDirections[next]);
-            MarkStructureDirty(geometryChanged: false, zonesChanged: false);
+            MarkStructureDirty(geometryChanged: false, zonesChanged: false, changedRecord: item);
             status = "Door public approach: " + DoorLabels[next] + ". Save the structure JSON to keep the change.";
         }
         catch (Exception ex) { GUILayout.Label("Door access was not changed: " + ex.Message); }

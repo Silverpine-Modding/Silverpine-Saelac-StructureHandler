@@ -32,11 +32,14 @@ internal static class EditorPlacementChecks
         }
         var doc = New("StructureFile");
         Set(ui, "structure", doc);
-        foreach (var f in new[] { "placementIndex", "placementCandidates", "cachedCells" })
+        foreach (var f in new[] { "placementIndex", "placementCandidates", "cachedCells", "recordIds",
+            "historyChanges", "visualChanges", "previewProblems", "commandIds", "roofPrefabs" })
             Set(ui, f, Activator.CreateInstance(type.GetField(f, instance).FieldType, true));
         var waterProfile = Profile(ground, "Ground", false);
         ((IList)Get(waterProfile, "WaterOffsets")).Add(Vector2.zero);
         Profile(overlay, "WaterOverlay", true);
+        const string replacement = "prefab_tile_other_ground";
+        Profile(replacement, "Ground", false);
         var propProfile = Profile(prop, "None", true);
         try
         {
@@ -91,7 +94,61 @@ internal static class EditorPlacementChecks
             Call("PlaceBrushObject", Vector2Int.zero, null);
             check(!(bool)Get(ui,"dirty") && ((IList)Get(doc,"supportingTerrain")).Count == 2,
                 "An unchanged repaint retains both layers, selects the existing tile, and does not dirty the document.");
+            var layers = (IList)Get(doc, "supportingTerrain");
+            var ids = (IDictionary)Get(ui, "recordIds");
+            object old = layers[0];
+            ids.Add(old, ~0);
+            ids.Add(existing, ~1);
+            Set(ui, "renderOrderStructure", doc);
+            Set(ui, "brushPrefabName", replacement);
+            Set(ui, "terrainBrushZone", "");
+            Call("PlaceBrushObject", Vector2Int.zero, null);
+            check(layers.Count == 2 && ReferenceEquals(layers[1], existing) && !ids.Contains(old) &&
+                (int)ids[layers[0]] == ~0 && (string)Get(layers[0], "prefabName") == replacement &&
+                (bool)Get(ui, "dirty") && !(bool)Get(ui, "renderOrderDirty"),
+                "Repainting ground updates its existing preview ID without removing the overlay or rebuilding the scene.");
+            Set(ui, "deleteLayer", 4);
+            check((bool)Call("EraseLayer", existing) && !(bool)Call("EraseLayer", layers[0]),
+                "Water-only deletion preserves its supporting ground.");
+            bool InputPass(EventType kind) => (bool)type.GetMethod("IsPreviewInputPass", stat).Invoke(null, new object[] { kind });
+            check(!InputPass(EventType.Layout) && !InputPass(EventType.Repaint) && !InputPass(EventType.Used) &&
+                InputPass(EventType.MouseDown) && InputPass(EventType.MouseDrag) && InputPass(EventType.ScrollWheel),
+                "Layout, repaint and consumed events do not break a running preview stroke.");
+            Add("SupportingTerrain", "supportingTerrain", overlay, 1);
+            Add("SupportingTerrain", "supportingTerrain", overlay, 2);
+            var untouched = Add("SupportingTerrain", "supportingTerrain", overlay, 3);
+            Set(ui, "placementIndexDirty", true);
+            Set(ui, "lastBrushCell", new Vector2Int(-1, 0));
+            Call("DeleteAtCell", new Vector2Int(2, 0));
+            check(layers.Count == 2 && (string)Get(layers[0], "prefabName") == replacement &&
+                ReferenceEquals(layers[1], untouched) && ((IList)Get(doc, "objects")).Count == 1,
+                "One fast drag erases every crossed water overlay, preserving ground and the next cell.");
+            var plan = New("PlanningTile");
+            Set(plan, "x", 100);
+            ((IList)Get(doc, "planningTiles")).Add(plan);
+            var center = (Vector2)Call("CalculateStructureCenter");
+            check(Math.Abs(center.x - 2.7f) < 0.0001f && center.y == 0,
+                "Centering includes fractional objects and supporting terrain but ignores distant plans.");
+            Set(ui, "ignorePlacementRules", false);
+            Set(ui, "placementIndexDirty", true);
+            colliders.Clear();
+            ((IList)Get(record, "components")).Clear();
+            Call("EnsurePlacementIndex");
+            Set(ui, "roofMapDirty", false);
+            int revision = (int)Get(ui, "placementRevision");
+            Call("InvalidateRecoveredPrefab", prop);
+            check((bool)Get(ui, "placementIndexDirty") && (bool)Get(ui, "roofMapDirty") &&
+                (int)Get(ui, "placementRevision") != revision && !profiles.Contains(prop) && profiles.Contains(replacement),
+                "Late preview recovery invalidates roof, placement and conflict caches, keeping unrelated profiles.");
+            var loaded = Profile(prop, "None", true);
+            ((IList)Get(loaded, "WaterOffsets")).Add(new Vector2(.4f, 0));
+            check(!(bool)Call("CheckPlacement", candidate, false, null) && ((string)Get(ui, "status")).Contains("submerged"),
+                "Recovered prefab data blocks its offset water cell without a manual refresh.");
+            layers.Clear();
+            ((IList)Get(doc, "objects")).Clear();
+            check(((Vector2)Call("CalculateStructureCenter")).x == 100,
+                "Centering a plan-only file still targets its planning marks.");
         }
-        finally { profiles.Remove(ground); profiles.Remove(overlay); profiles.Remove(prop); }
+        finally { profiles.Remove(ground); profiles.Remove(overlay); profiles.Remove(prop); profiles.Remove(replacement); }
     }
 }

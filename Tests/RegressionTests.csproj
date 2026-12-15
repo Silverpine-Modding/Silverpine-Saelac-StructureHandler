@@ -11,6 +11,9 @@
     <Compile Remove="ItemsMono\**\*.cs" />
     <Compile Remove="EditorInputSmoke\**\*.cs" />
     <Compile Include="..\StructureAlgorithms.cs" Link="StructureAlgorithms.cs" />
+    <Compile Include="..\EditorStructureMove.cs" Link="EditorStructureMove.cs" />
+    <Compile Include="..\StructureReview.cs" Link="StructureReview.cs" />
+    <Compile Include="..\EditorRecovery.cs" Link="EditorRecovery.cs" />
     <Compile Include="..\StructureModels.cs" Link="StructureModels.cs" />
     <Compile Include="..\PrefabIdentity.cs" Link="PrefabIdentity.cs" />
     <Compile Include="..\WorldPrefabPolicy.cs" Link="WorldPrefabPolicy.cs" />

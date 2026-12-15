@@ -7,6 +7,25 @@ internal static class ReviewedBoundaryChecks
         static bool Rejects(Action action)
         { try { action(); return false; } catch (InvalidDataException) { return true; } }
 
+        test("Manual local imports cannot jump older queued footprints, including deferred boundary parts", () =>
+        {
+            var queued = new PendingTileImport { structure = new StructureFile { name = "older",
+                objects = new() { new() { prefabName = "bench", x = 1.75f, occupiedOffsets = new() { new(), new() { x = 1 } } } } } };
+            var tail = new StructureFile { supportingTerrain = new() { new() { prefabName = "floor", x = 4 } } };
+            queued.boundaryTail = new() { tail };
+            var pending = new[] { queued };
+            var current = new StructureFile { supportingTerrain = new() { new() { prefabName = "rock", x = 1 } } };
+            void Preflight() => StructurePlans.RequireQueueOrder(new[] { StructurePlans.Partition(current) }, pending, (0, 0));
+            Preflight();
+            foreach (int x in new[] { 2, 3, 4 })
+            {
+                current.supportingTerrain[0].x = x;
+                check(Rejects(Preflight));
+            }
+            current.supportingTerrain[0].x = 101;
+            Preflight();
+            check(queued.boundaryTail.Single() == tail && queued.structure.objects.Single().x == 1.75f);
+        });
         test("Native rounded turf owns nudged objects and support on both sides of world seams", () =>
         {
             foreach (var (x, cell, tile) in new[] { (49.49f,49,0), (49.5f,50,1), (49.75f,50,1),

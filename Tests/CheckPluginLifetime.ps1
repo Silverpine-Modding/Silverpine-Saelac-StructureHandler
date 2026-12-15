@@ -45,6 +45,12 @@ try {
     Assert-MethodCalls 'StructureSaveState' 'Restore' 'PreparedWorldState::.ctor'
     Assert-MethodCalls 'StructureTileUnloadPatch' 'Prefix' 'StructureSaveState::RefreshAppearancePositions'
     Assert-MethodCalls 'StructureSaveState' 'Reset' 'StructureInstanceState::ReleasePooledState'
+    Assert-MethodCalls 'StructureSaveState' 'Reset' 'StructureTransfer::ResetExportBounds'
+    Assert-MethodCalls 'StructureTransfer' 'SetBound' 'StructureTransfer::CurrentSession'
+    Assert-MethodCalls 'StructureTransfer' 'Export' 'StructureJsonFile::Revision'
+    Assert-MethodCalls 'StructureEditorUI' 'PlaceBrushObject' 'ZonePainting::SetBrushZone'
+    Assert-MethodCalls 'StructureEditorUI' 'DrawMoveEntireStructure' 'EditorMoveTarget::Observe'
+    'PASS Bounds are scoped to the active save, exports track file revisions, and editor brushes and move targets use guarded paths.'
     Assert-MethodCalls 'StructureTransfer' 'ResolveConflict' 'StructureSaveState::get_SaveEpoch'
     Assert-MethodCalls 'StructureTileEnteredPatch' 'Postfix' 'StructureSaveState::OnTileEntered'
     Assert-MethodCalls 'StructureSaveState' 'RestoreSavedPayload' 'StructureSaveState::Restore'
@@ -54,6 +60,8 @@ try {
     Assert-MethodCalls 'StructureSaveState' 'Forget' 'StructurePersistenceLedger::ForgetOwnedAppearance'
     Assert-MethodCalls 'StructureTransfer' 'ApplyLoadedImport' 'StructureTerrainPersistence::StageOriginals'
     Assert-MethodCalls 'StructureTerrainPersistence' 'RestoreLoaded' 'StructureTerrainPersistence::StageOriginals'
+    Assert-MethodCalls 'StructureTerrainPersistence' 'RestoreLoaded' 'StructureSaveState::CaptureAppearanceRollback'
+    Assert-MethodCalls 'StructureSaveState' 'RestoreAfterRollback' 'StructureSaveState::RebindAppearance'
     'PASS Save load stages companion data, tile unload captures moved appearances, and rollback rebinds the live market.'
     Assert-MethodCalls 'StructureTransfer' 'ReadFile' 'StructurePlacementPolicy::ValidateDocumentGeometry'
     Assert-MethodCalls 'StructureTransfer' 'ValidateImportFiles' 'StructurePlacementPolicy::ValidateDocumentGeometry'
@@ -97,12 +105,23 @@ try {
         Assert-MethodCalls 'StructureEditorUI' $method 'StructureEditorUI::ResetDocumentTools'
     }
     Assert-MethodCalls 'StructureEditorUI' 'HandlePreviewInput' 'EditorPreviewGesture::Owns'
+    Assert-MethodCalls 'StructureEditorUI' 'HandlePreviewInput' 'StructureEditorUI::IsPreviewInputPass'
+    Assert-MethodCalls 'StructureEditorUI' 'DeleteAtCell' 'StructureEditorUI::BrushPath'
+    Assert-MethodCalls 'StructureEditorUI' 'DeleteAtCell' 'StructureEditorUI::RemoveIndexedRecords'
     Assert-MethodCalls 'StructureEditorUI' 'OnGUI' 'StructureEditorUI::EndLeftPreviewStroke'
     'PASS Editor disk revisions, save-only headers, and document-scoped brush ownership are wired into the production UI.'
     Assert-MethodCalls 'StructureEditorUI' 'GetObjectCells' 'StructurePlacementPolicy::Cells'
+    Assert-MethodCalls 'StructureEditorUI' 'Save' 'StructurePlacementPolicy::SavedPositions'
+    Assert-MethodCalls 'StructureTransfer' 'Export' 'StructurePlacementPolicy::SavedPositions'
+    Assert-MethodCalls 'StructureEditorUI' 'Update' 'StructureEditorUI::InvalidateRecoveredPrefab'
+    Assert-MethodCalls 'StructureTransfer' 'CollectObjectsAt' 'UnityExtensions::GetVector2IntPosition'
+    Assert-MethodCalls 'StructureTransfer' 'AddTerrainRecord' 'UnityExtensions::GetVector2IntPosition'
+    Assert-MethodCalls 'ResourceRegeneration' 'ProcessLoadedTile' 'ResourceRegeneration::IsRenewable'
+    Assert-MethodCalls 'ResourceRegeneration' 'ProcessLoadedTile' 'WorldPrefabPolicy::ProtectedFromRemoval'
+    'PASS Import and export check live coordinates, resources check prefab eligibility, and recovered previews invalidate placement metadata.'
     Assert-MethodCalls 'StructureTransfer' 'Export' 'StructurePlacementPolicy::RequireInsideExportBounds'
     Assert-MethodCalls 'TerrainRepair' 'Inspect' 'StructurePlacementPolicy::IsTerrainRecordName'
-    Assert-MethodCalls 'StructureTerrainPersistence' 'ClearTile' 'SuppressedSceneOriginals.*::ClearTile'
+    Assert-MethodCalls 'StructureTerrainPersistence' 'ClearTiles' 'SuppressedSceneOriginals.*::ClearTile'
     Assert-MethodCalls 'StructureTerrainPersistence' 'Reset' 'SuppressedSceneOriginals.*::Restorable'
     Assert-MethodCalls 'StructureTerrainPersistence' 'Reset' 'FindObjectsOfType<UnityEngine.Transform>'
     foreach ($who in @('StructureTransfer','StructureTerrainPersistence')) {
@@ -308,7 +327,9 @@ try {
     Assert-MethodCalls 'StructureEditorUI' 'ClearItemEditor' 'EditorWorkQueue`1<StructureHandler.StructureObject>::Clear'
     Assert-MethodCalls 'StructureEditorUI' 'GenerateItemPreview' 'StructureEditorUI::BuildItemVisual'
     Assert-MethodCalls 'StructureEditorUI' 'ProcessItemPreviewQueue' 'Time::get_frameCount'
-    Assert-MethodCalls 'StructureEditorUI' 'ProcessItemPreviewQueue' 'StructureEditorUI::InvalidateVisuals'
+    Assert-MethodCalls 'StructureEditorUI' 'ProcessItemPreviewQueue' 'StructureEditorUI::RefreshItemPreview'
+    Assert-MethodCalls 'StructureEditorUI' 'RefreshItemPreview' 'StructureEditorUI::QueueVisual'
+    Assert-MethodCalls 'StructureEditorUI' 'EnsureRenderOrder' 'StructureEditorUI::TryPatchPreview'
     $addItemPreview = $editor.Methods | Where-Object Name -eq 'AddItemPreviewCommands'
     if ($addItemPreview.Body.Instructions | Where-Object {
         $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -in @('Read', 'BuildItemVisual', 'GetPreview')
@@ -393,12 +414,16 @@ try {
     Assert-MethodCalls 'StructureEditorUI' 'DrawSelectedTerrain' 'StructureEditorUI::PlaceEditorTerrain'
     Assert-MethodCalls 'StructureEditorUI' 'PlaceEditorObject' 'StructureEditorUI::CheckPlacement'
     Assert-MethodCalls 'StructureEditorUI' 'PlaceEditorTerrain' 'StructureEditorUI::CheckPlacement'
-    Assert-MethodCalls 'StructureEditorUI' 'RemoveSlotOccupants' 'StructureEditorUI::CollectPlacementCandidates'
-    Assert-MethodCalls 'StructureEditorUI' 'RemoveSlotOccupants' 'StructureEditorUI::RecordOccupies'
-    Assert-MethodCalls 'StructureEditorUI' 'RemoveSlotOccupants' 'StructureEditorUI::RemoveIndexedRecords'
+    Assert-MethodCalls 'StructureEditorUI' 'SlotOccupants' 'StructureEditorUI::CollectPlacementCandidates'
+    Assert-MethodCalls 'StructureEditorUI' 'SlotOccupants' 'StructureEditorUI::RecordOccupies'
+    foreach ($placement in @('PlaceEditorTerrain', 'PlaceEditorObject')) {
+        Assert-MethodCalls 'StructureEditorUI' $placement 'StructureEditorUI::SlotOccupants'
+        Assert-MethodCalls 'StructureEditorUI' $placement 'StructureEditorUI::RemoveIndexedRecords'
+    }
     Assert-MethodCalls 'StructureEditorUI' 'CheckPlacement' 'StructurePlacementPolicy::Rejection'
-    Assert-MethodCalls 'StructureEditorUI' 'Save' 'StructureEditorUI::PlacementConflict'
-    Assert-MethodCalls 'StructureEditorUI' 'MoveToCoordinate' 'StructurePlacementPolicy::FindConflict'
+    Assert-MethodCalls 'StructureEditorUI' 'Save' 'StructurePlacementPolicy::FindConflict'
+    Assert-MethodCalls 'StructureEditorUI' 'MoveToCoordinate' 'EditorStructureMove::MoveTo'
+    Assert-MethodCalls 'EditorStructureMove' 'MoveTo' 'StructurePlacementPolicy::FindConflict'
     'PASS Add, paint, move, rotate, duplicate and save paths are wired to placement checks.'
     foreach ($method in @('ChangeObjectPlacement','ChangeObjectPrefab')) {
         Assert-MethodCalls 'StructureEditorUI' $method 'StructureObject::PlacementDraft'
@@ -407,7 +432,8 @@ try {
     foreach ($method in @('PlaceBrushObject','ChangeTerrainPlacement','DrawSelectedTerrain')) {
         Assert-MethodCalls 'StructureEditorUI' $method 'SupportingTerrain::PlacementDraft'
     }
-    foreach ($method in @('CheckPlacement','MoveToCoordinate','Save')) {
+    Assert-MethodCalls 'EditorStructureMove' 'MoveTo' 'StructurePlans::OwnerConflictAt'
+    foreach ($method in @('CheckPlacement','Save')) {
         Assert-MethodCalls 'StructureEditorUI' $method 'StructurePlans::OwnerConflictAt'
     }
     Assert-MethodCalls 'StructureEditorUI' 'TryEditorPrefab' 'StructureTransfer::ValidateComponentData'
@@ -466,7 +492,8 @@ try {
     'PASS Items tab, placement, preview, customization validation and native persistence are wired; close releases editor caches.'
     $itemMethods = @($editor.Methods | Where-Object Name -in @('SelectItemTemplate','HandleItemInput','CustomizedItem'))
     $itemCodec = $assembly.MainModule.Types | Where-Object FullName -eq 'StructureHandler.StructureItemData'
-    Assert-MethodCalls 'StructureItemData' 'Storage' 'StructureItemData::ReadStorage'
+    Assert-MethodCalls 'StructureItemData' 'Storage' 'StructureItemData::StorageBytes'
+    Assert-MethodCalls 'StructureItemData' 'StorageBytes' 'StructureItemData::ReadStorage'
     Assert-MethodCalls 'StructureItemData' 'ReadItem' 'StructureItemData::ReadStorage'
     $nativeAuditCalls = @($itemCodec.Methods | Where-Object HasBody | ForEach-Object { $_.Body.Instructions } | Where-Object {
         $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.DeclaringType.Name -eq 'VersionSafeStorage' -and $_.Operand.Name -eq 'Deserialize'
@@ -487,6 +514,11 @@ try {
     $validate = $tileOps | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -eq 'ValidateImportFiles' }
     $apply = $tileOps | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -eq 'ApplyLoadedImport' }
     $maintenance = $tileOps | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -eq 'RestoreAppearances' }
+    if ($maintenance.Previous.OpCode.Name -ne 'ldc.i4.0') { throw 'Tile entry must discover untracked appearances.' }
+    $maintenance = $maintenance.Previous
+    $saveRestore = ($saveState.Methods | Where-Object Name -eq 'PrepareNativeSave').Body.Instructions |
+        Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -eq 'RestoreAppearances' }
+    if ($saveRestore.Previous.OpCode.Name -ne 'ldc.i4.1') { throw 'Native save should only refresh tracked instances.' }
     $preflight = $processTile.Body.ExceptionHandlers | Where-Object {
         $_.HandlerType -eq 'Catch' -and $_.TryStart.Offset -le $validate.Offset -and
         $_.TryEnd.Offset -gt $validate.Offset -and $_.HandlerEnd.Offset -le $apply.Offset
@@ -505,6 +537,12 @@ try {
         $_.OpCode.Name -like 'leave*' -and $_.Operand.Offset -eq $maintenance.Offset
     })) { throw 'Recoverable queued apply failure must keep its position and still maintain the existing tile.' }
     Assert-MethodCalls 'StructureSaveState' 'ProcessLoadedTile' 'StructureSaveState::MarkIncompleteRollback'
+    Assert-MethodCalls 'StructureSaveState' 'MarkIncompleteRollback' 'SaveUI::StartLoadOnlyMode'
+    Assert-MethodCalls 'StructureSaveState' 'Reset' 'SaveUI::StopLoadOnlyMode'
+    Assert-MethodCalls 'StructureUnsafeSavePatch' 'AllowDelete' 'StructureUnsafeSavePatch::AllowSave'
+    Assert-MethodCalls 'StructureUnsafeSavePatch' 'AllowSave' 'StructureSaveState::get_RecoveryRequired'
+    Assert-MethodCalls 'StructureSaveState' 'PrepareNativeSave' 'StructureSaveState::get_RecoveryRequired'
+    Assert-MethodCalls 'StructureSaveState' 'OnLoaded' 'StructureSaveState::CompanionUnavailable'
     Assert-MethodCalls 'StructureTransfer' 'ImportAll' 'StructureSaveState::MarkIncompleteRollback'
     Assert-MethodCalls 'TerrainRepair' 'Apply' 'StructureSaveState::MarkIncompleteRollback'
     'PASS Incomplete rollback suspends retries; a fully recovered failure still services the existing tile.'
@@ -552,6 +590,8 @@ try {
         throw 'Refresh must clear the mutation guard first and skip untouched imports.'
     }
     Assert-MethodCalls 'StructureTransfer' 'ImportAll' 'StructureTransfer::ApplyLoadedImport'
+    Assert-MethodCalls 'StructureTransfer' 'ImportAll' 'StructurePlans::RequireQueueOrder'
+    Assert-MethodCalls 'StructureTransfer' 'ResolveConflict' 'Path::GetFileName'
     $importOps = ($transfer.Methods | Where-Object Name -eq 'ImportAll').Body.Instructions
     $localApply = @($importOps | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -eq 'ApplyLoadedImport' })
     $queueAdd = @($importOps | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and
@@ -617,14 +657,19 @@ try {
     $collectCalls = @($collect.Body.Instructions | Where-Object {
         $_.Operand -is [Mono.Cecil.MethodReference]
     } | ForEach-Object { $_.Operand.FullName })
-    if ($collect.Parameters.Count -ne 2 -or
+    $sceneIndex = $transfer.NestedTypes | Where-Object Name -eq 'ImportScene'
+    $sceneCalls = ($sceneIndex.Methods | Where-Object Name -eq 'EnsureLoaded').Body.Instructions |
+        Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] } | ForEach-Object { $_.Operand.FullName }
+    if ($collect.Parameters.Count -ne 3 -or
         -not ($collectCalls | Where-Object { $_ -match 'GetComponent<StructureHandler.StructureSupplementalInstance>' }) -or
-        -not ($collectCalls | Where-Object { $_ -match 'FindObjectsOfType<StructureHandler.StructureSupplementalInstance>' }) -or
+        -not ($collectCalls | Where-Object { $_ -match 'ImportScene::At' }) -or
+        -not ($sceneCalls | Where-Object { $_ -match 'FindObjectsOfType<StructureHandler.StructureSupplementalInstance>' }) -or
+        -not ($sceneCalls | Where-Object { $_ -match 'GetActiveSerializableObjects' }) -or
         -not ($collectCalls | Where-Object { $_ -match 'HashSet`1<System.String>::Contains' })) {
         throw 'Import replacement does not recognize supplemental objects and matching nonserialized prefabs.'
     }
     Assert-MethodCalls 'StructureTransfer' 'CollectObjectsAt' 'WorldPrefabPolicy::ProtectedFromRemoval'
-    Assert-MethodCalls 'StructureTransfer' 'CollectVegetationAt' 'WorldPrefabPolicy::ProtectedFromRemoval'
+    Assert-MethodCalls 'StructureTransfer' 'CollectObjectsAt' 'StructureTransfer::IsVegetation'
     Assert-MethodCalls 'StructureTerrainPersistence' 'SafeScenery' 'WorldPrefabPolicy::ProtectedFromRemoval'
     Assert-MethodCalls 'WorldPrefabPolicy' 'ProtectedFromRemoval' 'WorldPrefabPolicy::CharacterOrSystem'
     foreach ($excluded in @('NeuralNPC','Player','Enemy','EntityMover','IPersistentSerializableMonoBehavior')) {
@@ -636,7 +681,8 @@ try {
     Assert-MethodCalls 'Plugin' 'IndexAssetPrefabs' 'Plugin::IsAssetRoot'
     Assert-MethodCalls 'Plugin' 'IsAssetRoot' 'Transform::get_parent'
     Assert-MethodCalls 'StructureTransfer' 'Export' 'StructureTransfer::ValidateImportFiles'
-    Assert-MethodCalls 'StructureTransfer' 'CreateObjectRecords' 'Plugin::PrefabNameOf'
+    Assert-MethodCalls 'StructureTransfer' 'CreateObjectRecords' 'StructureTransfer::CreateObjectRecord'
+    Assert-MethodCalls 'StructureTransfer' 'CreateObjectRecord' 'Plugin::PrefabNameOf'
     Assert-MethodCalls 'StructureTransfer' 'AddTerrainRecord' 'Plugin::PrefabNameOf'
     Assert-MethodCalls 'StructureTransfer' 'BindComponent' 'SavedComponentBinding::Select'
     Assert-MethodCalls 'StructureTransfer' 'ValidateComponentData' 'StructureTransfer::BindComponent'
@@ -648,7 +694,11 @@ try {
     'PASS Prefabs must round-trip natively when serialized, use root fallback assets, and bind saved component identities before restore.'
     'PASS Compiled replacement scan includes nonserialized wells and preserves character/persistent exclusions.'
     Assert-MethodCalls 'StructureSaveState' 'Reset' 'ImportFootprint::Reset'
-    Assert-MethodCalls 'StructureSaveState' 'TileCleared' 'ImportFootprint::ClearWorldTile'
+    Assert-MethodCalls 'WorldTileClearSerializedBlobPatch' 'Postfix' 'StructureMidnightPatch::RecordClear'
+    Assert-MethodCalls 'StructureMidnightPatch' 'Finalizer' 'StructureSaveState::TilesCleared'
+    Assert-MethodCalls 'StructureSaveState' 'TilesCleared' 'ImportFootprint::ClearWorldTile'
+    Assert-MethodCalls 'StructureSaveState' 'TilesCleared' 'ResourceRegeneration::RemoveMarkersForWorldTiles'
+    Assert-MethodCalls 'StructureSaveState' 'TilesCleared' 'StructureTerrainPersistence::ClearTiles'
     Assert-MethodCalls 'DestinationGround' 'InstantiateRestoredGround' 'StructureTerrainPersistence::RecordRestoredGround'
     Assert-MethodCalls 'DestinationGround' 'InstantiateRestoredGround' 'ImportedPrefabLifecycle::Prepare'
     $awake = $plugin.Methods | Where-Object Name -eq 'Awake'
@@ -726,7 +776,7 @@ try {
         Assert-MethodCalls 'GrassZoneUnregisterPatch' 'Prefix' 'GrassZoneLifecycle::ShouldUnregister'
         Assert-MethodCalls 'GrassZoneRepair' 'OnTileReady' 'MapZone::SetZoneName'
         Assert-MethodCalls 'StructureSaveState' 'ProcessLoadedTile' 'GrassZoneRepair::OnTileReady'
-        Assert-MethodCalls 'StructureSaveState' 'TileCleared' 'GrassZoneRepair::ForgetRegeneratedTile'
+        Assert-MethodCalls 'StructureSaveState' 'TilesCleared' 'GrassZoneRepair::ForgetRegeneratedTile'
         $nativeZone = $gameAssembly.MainModule.Types | Where-Object Name -eq 'MapZone'
         $worldBlob = ($gameAssembly.MainModule.Types | Where-Object Name -eq 'WorldTile').Fields | Where-Object Name -eq 'brotliBlob'
         $poolField = $nativePool.Fields | Where-Object Name -eq 'freePools'

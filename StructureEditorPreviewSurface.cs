@@ -11,7 +11,7 @@ internal sealed partial class StructureEditorUI
     private Texture? previewBatchTexture;
     private bool capturingPreview, previewBatchOpen, previewSurfaceValid, previewSurfaceFailed;
     private int previewVisualRevision;
-    private (int Visual, int Edit, int Zones, int Object, int Terrain, bool Footprints,
+    private (int Visual, int Plans, int Zones, int Object, int Terrain, bool Footprints,
         bool ZoneColors, bool Planning, bool Roofs, Vector2 Size, Vector2 Center, Vector2 Origin, float Zoom, float Scale) previewSurfaceKey;
 
     // Cache the composed viewport, not the document. Pan/zoom/edits rebuild it;
@@ -19,10 +19,20 @@ internal sealed partial class StructureEditorUI
     private void DrawCachedPreview(Rect viewport, Vector2 center)
     {
         EnsureRenderOrder(); // Also enqueue new loose-item previews without generating them here.
+        if (buildingPreview)
+        {
+            GUI.Label(viewport, $"Preparing preview: {previewCursor:N0} / {structure!.objects.Count + structure.supportingTerrain.Count:N0}");
+            return;
+        }
         ProcessItemPreviewQueue();
+        if (visualChanges.Count != 0 || renderOrderDirty) EnsureRenderOrder();
+        if (buildingPreview) return;
         EnsureRoofMap(); // Resolve prefab metadata before opening the GL batch.
         float scale = GUI.matrix.MultiplyVector(Vector3.right).magnitude;
-        var key = (previewVisualRevision, editRevision, zoneRevision, selectedObject, selectedTerrain,
+        // A sign or door access edit never changes this image. Plans also
+        // position the red marker in a plan-only file, even when hidden.
+        var key = (previewVisualRevision, planningRevision,
+            showZoneColors ? zoneRevision : 0, selectedObject, selectedTerrain,
             showFootprintOverlay, showZoneColors, showPlanning, showRoofOverlay, viewport.size, center, previewOrigin, zoom, scale);
         if (!previewSurfaceFailed)
         {
@@ -114,12 +124,15 @@ internal sealed partial class StructureEditorUI
         }
         finally
         {
-            EndPreviewBatch();
-            capturingPreview = false;
-            GUI.color = oldColor;
-            GL.PopMatrix();
-            RenderTexture.active = oldTarget;
-            GL.sRGBWrite = oldSrgb;
+            try { EndPreviewBatch(); }
+            finally
+            {
+                capturingPreview = false;
+                GUI.color = oldColor;
+                GL.PopMatrix();
+                RenderTexture.active = oldTarget;
+                GL.sRGBWrite = oldSrgb;
+            }
         }
     }
 
@@ -141,7 +154,12 @@ internal sealed partial class StructureEditorUI
             previewBatchOpen = true;
             previewBatchTexture = texture;
         }
-        float cos = Mathf.Cos(angle * Mathf.Deg2Rad), sin = Mathf.Sin(angle * Mathf.Deg2Rad);
+        float cos = 1f, sin = 0f;
+        if (angle != 0f)
+        {
+            cos = Mathf.Cos(angle * Mathf.Deg2Rad);
+            sin = Mathf.Sin(angle * Mathf.Deg2Rad);
+        }
         Vector2 center = rect.center;
         float x = rect.width * .5f, y = rect.height * .5f;
         GL.Color(color);
@@ -159,9 +177,10 @@ internal sealed partial class StructureEditorUI
 
     private void EndPreviewBatch()
     {
-        if (previewBatchOpen) GL.End();
+        if (!previewBatchOpen) return;
         previewBatchOpen = false;
         previewBatchTexture = null;
+        GL.End();
     }
 
     private void ReleasePreviewSurface()

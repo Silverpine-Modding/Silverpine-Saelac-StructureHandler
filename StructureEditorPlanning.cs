@@ -122,6 +122,7 @@ internal sealed partial class StructureEditorUI
             Vector2Int from = current.type == EventType.MouseDown ? cell : lastPlanningCell ?? cell;
             EnsureEditorGeometry();
             bool changed = false;
+            HashSet<PlanningTile>? erased = null;
             ColorUtility.TryParseHtmlString(planningColor, out Color color);
             foreach (var point in PlanningTiles.Stroke(from.x, from.y, cell.x, cell.y))
             {
@@ -131,7 +132,7 @@ internal sealed partial class StructureEditorUI
                 if (planningEraser)
                 {
                     if (!exists) continue;
-                    structure!.planningTiles.Remove(mark!);
+                    (erased ??= new()).Add(mark!);
                     planningIndex.Remove(key);
                     planningColors.Remove(key);
                 }
@@ -145,10 +146,14 @@ internal sealed partial class StructureEditorUI
                         planningIndex[key] = mark;
                     }
                     mark!.color = planningColor;
+                    historyChanges.Add(mark);
                     planningColors[key] = color;
                 }
                 changed = true;
             }
+            // Compact once per drag segment, preserving JSON order. Removed
+            // records are absent from the next snapshot by construction.
+            if (erased != null) structure!.planningTiles.RemoveAll(erased.Contains);
             if (changed) { brushStroke = true; MarkPlanningDirty(); }
             lastPlanningCell = cell;
             current.Use();
@@ -158,10 +163,25 @@ internal sealed partial class StructureEditorUI
 
     private void MarkPlanningDirty()
     {
+        planningRevision++;
         planningViewportValid = false;
-        MarkStructureDirty(geometryChanged: false, zonesChanged: false);
-        // Only a planning-only document derives its reference point from marks.
-        if (structure!.objects.Count == 0 && structure.supportingTerrain.Count == 0) geometryDirty = true;
+        MarkHistoryDirty();
+        // Painting maintains both plan indexes directly. A plan-only file
+        // needs its marker updated, not a rebuild of the cell and roof maps.
+        if (!EditorStructureMove.HasContent(structure!))
+        {
+            cachedTopLeft = Vector2.zero;
+            bool first = true;
+            foreach (var cell in planningIndex.Keys)
+            {
+                if (first) { cachedTopLeft = new Vector2(cell.x, cell.y); first = false; }
+                else
+                {
+                    cachedTopLeft.x = Mathf.Min(cachedTopLeft.x, cell.x);
+                    cachedTopLeft.y = Mathf.Max(cachedTopLeft.y, cell.y);
+                }
+            }
+        }
     }
 
     private void DrawPlanningOverlay(Rect preview, Vector2 center)

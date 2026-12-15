@@ -87,6 +87,35 @@ internal static class StructureReleasedPoolSavePatch
     }
 }
 
+[HarmonyPatch(typeof(SaveUI))]
+internal static class StructureUnsafeSavePatch
+{
+    [HarmonyPrefix, HarmonyPatch(nameof(SaveUI.TryAutosave))]
+    private static bool AllowAutosave() => !StructureSaveState.RecoveryRequired;
+
+    [HarmonyPrefix, HarmonyPatch(nameof(SaveUI.StopLoadOnlyMode))]
+    private static bool AllowEditing() => !StructureSaveState.RecoveryRequired;
+
+    // Skip only the quicksave key, not the quickload path in this Update.
+    [HarmonyPrefix, HarmonyPatch("Update")]
+    private static bool AllowShortcut() => !StructureSaveState.RecoveryRequired ||
+        SettingsUI.Instance == null || !Input.GetKeyDown(SettingsUI.Instance.quicksaveKeyCode) || AllowSave();
+
+    // The native overwrite confirmation calls DeleteSave before Save.
+    [HarmonyPrefix, HarmonyPatch("DeleteSave")]
+    private static bool AllowDelete() => AllowSave();
+
+    // Also stop an autosave that was already waiting in its coroutine. Skipping
+    // the UI method prevents creation of misleading metadata for a failed save.
+    [HarmonyPrefix, HarmonyPatch("Save")]
+    private static bool AllowSave()
+    {
+        if (!StructureSaveState.RecoveryRequired) return true;
+        UpperNotificationUI.Instance?.OneOff(ImportRecoveryException.RecoveryMessage);
+        return false;
+    }
+}
+
 [HarmonyPatch(typeof(SerializationManager), nameof(SerializationManager.Save))]
 internal static class StructurePrepareNativeSavePatch
 {
@@ -148,7 +177,52 @@ internal static class StructureTileUnloadPatch
 [HarmonyPatch(typeof(DungeonGenerationManager), "OnNewDay")]
 internal static class StructureMidnightPatch
 {
+    // Native OnNewDay synchronously clears each eligible blob, then removes
+    // temporary dungeons. Only collect successful clears, never infer them
+    // from the list of world tiles (other plugins can veto a clear too).
+    private sealed class Batch
+    {
+        internal readonly int Epoch = StructureSaveState.SaveEpoch;
+        internal readonly HashSet<Vector2Int> Cleared = new();
+        internal readonly List<Vector2Int> Dungeons = new();
+    }
+    private static Batch? active;
+
+    private static void Prefix(DungeonGenerationManager __instance, out Batch? __state)
+    {
+        __state = null;
+        if (active != null || __instance.playerInInstance) return;
+        var batch = new Batch();
+        foreach (var pair in __instance.worldTiles)
+            if (pair.Value != null && pair.Value.IsDungeonInstance()) batch.Dungeons.Add(pair.Key);
+        active = __state = batch;
+    }
+
+    internal static void RecordClear(Vector2Int tile)
+    {
+        if (active != null && active.Epoch == StructureSaveState.SaveEpoch) active.Cleared.Add(tile);
+        else StructureSaveState.TilesCleared(new HashSet<Vector2Int> { tile });
+    }
+
     private static void Postfix() => StructureSaveState.ScheduleLoadedTile();
+
+    // Also flush the successful subset if another tile's native clear fails.
+    private static void Finalizer(DungeonGenerationManager __instance, Batch? __state)
+    {
+        if (__state == null) return;
+        active = null;
+        if (__state.Epoch != StructureSaveState.SaveEpoch) return;
+        foreach (var tile in __state.Dungeons)
+        {
+            if (__instance.worldTiles.ContainsKey(tile)) continue;
+            // Instance coordinates are recycled. Protection cannot preserve
+            // an instance the game removed, nor should its flags be inherited.
+            Plugin.ProtectedWorldTiles.Remove(tile);
+            Plugin.BuildableWorldTiles.Remove(tile);
+            __state.Cleared.Add(tile);
+        }
+        if (__state.Cleared.Count != 0) StructureSaveState.TilesCleared(__state.Cleared);
+    }
 }
 
 [HarmonyPatch]
@@ -195,7 +269,7 @@ internal static class WorldTileClearSerializedBlobPatch
 
     private static void Postfix(WorldTile __instance, bool __runOriginal)
     {
-        if (__runOriginal) StructureSaveState.TileCleared(__instance.position);
+        if (__runOriginal) StructureMidnightPatch.RecordClear(__instance.position);
     }
 }
 

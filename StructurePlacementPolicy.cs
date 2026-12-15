@@ -94,20 +94,36 @@ internal static class StructurePlacementPolicy
     internal static int ValidateDocumentGeometry(StructureFile file, bool repairMissingAnchor = false)
     {
         int repaired = 0;
+        void ValidateComponents(ref List<StructureComponent> records, string prefab)
+        {
+            // Older JSON can explicitly set the list to null. The importer
+            // treats that as empty, but editor previews and copies enumerate it.
+            if (records == null)
+            {
+                if (repairMissingAnchor) { records = new(); repaired++; }
+                return;
+            }
+            if (records.Any(c => c == null || string.IsNullOrWhiteSpace(c.type)))
+                throw new InvalidDataException($"A component on {prefab} is missing or has no type.");
+        }
         if (file.objects != null)
         foreach (var item in file.objects)
         {
             if (item == null || string.IsNullOrWhiteSpace(item.prefabName))
                 throw new InvalidDataException("An object record or its prefab name is missing.");
+            ValidateComponents(ref item.components, item.prefabName);
             if (ValidateFootprint(item, repairMissingAnchor)) repaired++;
             if (!FitsAt(item, item.x, item.y))
                 throw new InvalidDataException($"Invalid coordinates or footprint for {item.prefabName}. Coordinates must be within ±10,000,000.");
         }
         if (file.supportingTerrain != null)
         foreach (var item in file.supportingTerrain)
+        {
             if (item == null || string.IsNullOrWhiteSpace(item.prefabName) ||
                 !Supported(item.x) || !Supported(item.y) || !Supported(item.z))
                 throw new InvalidDataException("A terrain record has a missing prefab name or coordinates outside ±10,000,000.");
+            ValidateComponents(ref item.components, item.prefabName);
+        }
         return repaired;
     }
 
@@ -123,6 +139,15 @@ internal static class StructurePlacementPolicy
             foreach (var offset in item.occupiedOffsets)
                 if (offset.x != 0 || offset.y != 0) yield return (checked(x + offset.x), checked(y + offset.y));
     }
+
+    // Callers merge at document scope. Avoid allocating a separate hash set
+    // for each object, even when it occupies just its anchor.
+    internal static IEnumerable<(int X, int Y)> DocumentCells(StructureFile file) =>
+        file.objects.SelectMany(Cells).Concat(file.supportingTerrain.Select(t => (t.x, t.y)));
+
+    internal static List<StructurePosition> SavedPositions(StructureFile file) =>
+        DocumentCells(file).Distinct().OrderBy(p => p.X).ThenBy(p => p.Y)
+            .Select(p => new StructurePosition { x = p.X, y = p.Y }).ToList();
 
     internal static void RequireInsideExportBounds(IEnumerable<StructureObject> objects,
         int left, int top, int right, int bottom)
